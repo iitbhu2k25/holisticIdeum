@@ -87,39 +87,21 @@ services:
       GEOSERVER_DATA_DIR: /opt/geoserver/data_dir
     restart: always
 
+  # Named Cloudflare tunnel "holistic" (ID 836f4cbc-e3d6-4bc6-aeb9-2202a8b8540c).
+  # Routing (public hostnames) is managed in the Cloudflare dashboard:
+  #   Networking > Tunnels > holistic > Published application routes
+  #     <host>  path ^/geoserver(/.*)?$  ->  http://geoserver:8080
+  #     <host>  (catch-all)              ->  http://backend:8000
+  # Put the token in ./.env (gitignored):  TUNNEL_TOKEN=eyJ...
   cloudflared:
     image: cloudflare/cloudflared:latest
-    command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml --url http://backend:8000
-    configs:
-      - source: cloudflared
-        target: /etc/cloudflared/config.yml
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env}
     depends_on:
       - backend
       - geoserver
     restart: always
-
-  # Writes the current quick-tunnel URL to frontend/tunnel.json
-  # (and when GITHUB_TOKEN is set in environment, commits & pushes it).
-  tunnel_url:
-    image: docker:27-cli
-    entrypoint: ["sh", "-c", "command -v git >/dev/null || timeout 60 apk add --no-cache -q git; exec sh /repo/update-tunnel-url.sh"]
-    environment:
-      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
-      LOG_OWNER: ${LOG_OWNER:-1000:1000}
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - .:/repo
-    depends_on:
-      - cloudflared
-    restart: always
-
-configs:
-  cloudflared:
-    content: |
-      ingress:
-        - path: ^/geoserver(/.*)?$$
-          service: http://geoserver:8080
-        - service: http://backend:8000
 
 volumes:
   postgres_data:
