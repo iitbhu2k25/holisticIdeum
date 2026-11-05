@@ -140,7 +140,7 @@ export default function DatasetLayer({
   useMapEvents({ zoomend: () => setZoom(map.getZoom()) });
 
   if (dataset.status !== "ready") return null;
-  if (clipZones.length && dataset.kind !== "table") return <ClippedDataset dataset={dataset} clipZones={clipZones} onStatus={onStatus} />;
+  if (clipZones.length && (dataset.kind === "raster" || dataset.kind === "vector")) return <ClippedDataset dataset={dataset} clipZones={clipZones} onStatus={onStatus} />;
   if (dataset.kind === "raster") return dataset.geoserver_layer ? <GeoServerTiles dataset={dataset} opacity={opacity} /> : null;
   if (dataset.kind !== "vector") return null;
 

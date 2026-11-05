@@ -54,6 +54,9 @@ type SplitMasterPanelProps = {
   toolbar?: React.ReactNode;
   /** a polygon drawn on the map also counts as an analysis area */
   hasDrawnArea?: boolean;
+  /** none = whole study area, zones = selected zones (∩ drawing), polygon = drawing only */
+  clipMode?: "none" | "zones" | "polygon";
+  onClipModeChange?: (mode: "none" | "zones" | "polygon") => void;
   /** Datasets uploaded for the active module's category, listed with the criteria. */
   uploadedDatasets?: { id: number; title: string }[];
   visibleDatasetIds?: number[];
@@ -117,6 +120,8 @@ export default function SplitMasterPanel({
   onActiveCombinedMetaChange,
   toolbar,
   hasDrawnArea = false,
+  clipMode = "zones",
+  onClipModeChange,
   uploadedDatasets = [],
   visibleDatasetIds = [],
   onToggleDataset,
@@ -335,6 +340,11 @@ export default function SplitMasterPanel({
   }, [jeevantCriteria, jeevantCombinedMeta]);
 
   const allZonesSelected = zones.length > 0 && zones.every((z) => selectedZones.includes(z));
+  // criteria unlock once there is an area to work on
+  const areaReady =
+    clipMode === "none" ||
+    (clipMode === "polygon" ? hasDrawnArea : selectedZones.length > 0 || hasDrawnArea);
+  const areaHint = clipMode === "polygon" ? "Draw a polygon first" : "Select zones first";
   const [showToolsSection, setShowToolsSection] = useState(false);
   const [toolsSubMenu, setToolsSubMenu] = useState<"none" | "colors" | "shapes">("none");
   const [showResetConfirm, setShowResetConfirm] = useState(false);
@@ -526,8 +536,44 @@ export default function SplitMasterPanel({
 
           {/* ── Zone selector ── */}
           <div className="w-full" ref={zoneDropdownRef}>
-            <p className="mb-1 text-right text-[10px] font-semibold uppercase tracking-widest text-blue-400/70">Step 1 · Choose Zone</p>
+            <p className="mb-1 text-right text-[10px] font-semibold uppercase tracking-widest text-blue-400/70">Step 1 · Choose Area</p>
+            {/* Clip mode: whole area, zone-wise (one or many zones), or a drawn polygon */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 3, marginBottom: 4 }}>
+              {([
+                ["none", "No clip", "Show layers for the whole study area, without cutting them to zones"],
+                ["zones", "Zones", "Clip to one or more zones (narrowed to a drawn polygon if there is one)"],
+                ["polygon", "Polygon", "Clip to a polygon / rectangle drawn with the toolbar tools"],
+              ] as const).map(([key, label, hint]) => (
+                <button
+                  key={key}
+                  type="button"
+                  title={hint}
+                  onClick={() => { onClipModeChange?.(key); if (key !== "zones") setShowZoneDropdown(false); }}
+                  style={{
+                    padding: "3px 0", borderRadius: 6, fontSize: 9, fontWeight: 700, cursor: "pointer",
+                    border: `1px solid ${clipMode === key ? "rgba(251,146,60,0.9)" : "rgba(148,163,184,0.25)"}`,
+                    background: clipMode === key ? "rgba(234,88,12,0.45)" : "rgba(255,255,255,0.05)",
+                    color: clipMode === key ? "#fff" : "#94a3b8",
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {clipMode !== "zones" ? (
+              <div style={{
+                width: "100%", borderRadius: 7, padding: "5px 9px", fontSize: 10, fontWeight: 600,
+                background: "rgba(255,255,255,0.07)",
+                border: `1px solid ${clipMode === "none" || hasDrawnArea ? "rgba(96,165,250,0.6)" : "rgba(251,191,36,0.6)"}`,
+                color: "#e2e8f0",
+              }}>
+                {clipMode === "none"
+                  ? "Whole study area · no clipping"
+                  : hasDrawnArea ? "✓ Clipped to the drawn polygon" : "Draw a polygon / rectangle with the ⬠ ▢ tools above"}
+              </div>
+            ) : null}
             {/* Dropdown trigger */}
+            {clipMode === "zones" ? (<>
             <button
               type="button"
               onClick={() => setShowZoneDropdown((p) => !p)}
@@ -601,6 +647,7 @@ export default function SplitMasterPanel({
                 </div>
               </div>
             )}
+            </>) : null}
           </div>
 
           {/* ── Modules + Criteria side-by-side ── */}
@@ -610,9 +657,9 @@ export default function SplitMasterPanel({
             {activeModule === "Aviral Ganga" && (
               <div style={{ flexShrink: 1, minWidth: 0, maxWidth: 130 }}>
                 <p style={{ margin: "0 0 4px", fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.1em", color: "#60a5fa99" }}>Criteria</p>
-                {selectedZones.length === 0 && !hasDrawnArea ? (
+                {!areaReady ? (
                   <div style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(96,165,250,0.15)", borderRadius: 7, padding: "7px 10px" }}>
-                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>Select zones first</span>
+                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>{areaHint}</span>
                   </div>
                 ) : (
                   <div className="split-modules-scroll" style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(96,165,250,0.2)", borderRadius: 7, padding: "3px 5px", display: "flex", flexDirection: "column", gap: 2, maxHeight: 130, overflowY: "auto" }}>
@@ -664,9 +711,9 @@ export default function SplitMasterPanel({
             {activeModule === "Nirmal Ganga" && (
               <div style={{ flexShrink: 1, minWidth: 0, maxWidth: 130 }}>
                 <p style={{ margin: "0 0 4px", fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.1em", color: "#a78bfa99" }}>Criteria</p>
-                {selectedZones.length === 0 && !hasDrawnArea ? (
+                {!areaReady ? (
                   <div style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(167,139,250,0.15)", borderRadius: 7, padding: "7px 10px" }}>
-                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>Select zones first</span>
+                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>{areaHint}</span>
                   </div>
                 ) : (
                   <div className="split-modules-scroll" style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(167,139,250,0.2)", borderRadius: 7, padding: "3px 5px", display: "flex", flexDirection: "column", gap: 2, maxHeight: 130, overflowY: "auto" }}>
@@ -718,9 +765,9 @@ export default function SplitMasterPanel({
             {activeModule === "Jan Ganga" && (
               <div style={{ flexShrink: 1, minWidth: 0, maxWidth: 130 }}>
                 <p style={{ margin: "0 0 4px", fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.1em", color: "#34d39999" }}>Criteria</p>
-                {selectedZones.length === 0 && !hasDrawnArea ? (
+                {!areaReady ? (
                   <div style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(52,211,153,0.15)", borderRadius: 7, padding: "7px 10px" }}>
-                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>Select zones first</span>
+                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>{areaHint}</span>
                   </div>
                 ) : (
                   <div className="split-modules-scroll" style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(52,211,153,0.2)", borderRadius: 7, padding: "3px 5px", display: "flex", flexDirection: "column", gap: 2, maxHeight: 130, overflowY: "auto" }}>
@@ -772,9 +819,9 @@ export default function SplitMasterPanel({
             {activeModule === "Arth Ganga" && (
               <div style={{ flexShrink: 1, minWidth: 0, maxWidth: 130 }}>
                 <p style={{ margin: "0 0 4px", fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.1em", color: "#fb923c99" }}>Criteria</p>
-                {selectedZones.length === 0 && !hasDrawnArea ? (
+                {!areaReady ? (
                   <div style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(251,146,60,0.15)", borderRadius: 7, padding: "7px 10px" }}>
-                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>Select zones first</span>
+                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>{areaHint}</span>
                   </div>
                 ) : (
                   <div className="split-modules-scroll" style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(251,146,60,0.2)", borderRadius: 7, padding: "3px 5px", display: "flex", flexDirection: "column", gap: 2, maxHeight: 130, overflowY: "auto" }}>
@@ -826,9 +873,9 @@ export default function SplitMasterPanel({
             {activeModule === "Gyan Ganga" && (
               <div style={{ flexShrink: 1, minWidth: 0, maxWidth: 130 }}>
                 <p style={{ margin: "0 0 4px", fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.1em", color: "#22d3ee99" }}>Criteria</p>
-                {selectedZones.length === 0 && !hasDrawnArea ? (
+                {!areaReady ? (
                   <div style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(34,211,238,0.15)", borderRadius: 7, padding: "7px 10px" }}>
-                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>Select zones first</span>
+                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>{areaHint}</span>
                   </div>
                 ) : (
                   <div className="split-modules-scroll" style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(34,211,238,0.2)", borderRadius: 7, padding: "3px 5px", display: "flex", flexDirection: "column", gap: 2, maxHeight: 130, overflowY: "auto" }}>
@@ -880,9 +927,9 @@ export default function SplitMasterPanel({
             {activeModule === "Jeevant Ganga" && (
               <div style={{ flexShrink: 1, minWidth: 0, maxWidth: 130 }}>
                 <p style={{ margin: "0 0 4px", fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.1em", color: "#4ade8099" }}>Criteria</p>
-                {selectedZones.length === 0 && !hasDrawnArea ? (
+                {!areaReady ? (
                   <div style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(74,222,128,0.15)", borderRadius: 7, padding: "7px 10px" }}>
-                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>Select zones first</span>
+                    <span style={{ fontSize: 9, color: "#64748b", fontStyle: "italic" }}>{areaHint}</span>
                   </div>
                 ) : (
                   <div className="split-modules-scroll" style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(74,222,128,0.2)", borderRadius: 7, padding: "3px 5px", display: "flex", flexDirection: "column", gap: 2, maxHeight: 130, overflowY: "auto" }}>

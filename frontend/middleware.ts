@@ -5,6 +5,8 @@ import type { NextRequest } from 'next/server'
 // Holistic and Split are open and ask a user to sign in when a session is saved.
 // The cookie only steers navigation — the backend checks the token.
 const SUPERUSER_ONLY = ['/admin']
+// open to everyone, including the superuser (who is otherwise kept on the upload pages)
+const SHARED = ['/database']
 const ADMIN_LOGIN = '/admin/login'
 // A signed-in superuser only gets the data-upload section; every other page sends them there.
 const ADMIN_HOME = '/admin/datasets'
@@ -27,7 +29,7 @@ export function middleware(request: NextRequest) {
     return NextResponse.redirect(url)
   }
 
-  if (role === 'superuser' && !matches(pathname, SUPERUSER_ONLY) && !STATIC_FILE.test(pathname)) {
+  if (role === 'superuser' && !matches(pathname, [...SUPERUSER_ONLY, ...SHARED]) && !STATIC_FILE.test(pathname)) {
     const url = request.nextUrl.clone()
     url.pathname = ADMIN_HOME
     url.search = ''

@@ -20,7 +20,7 @@ from app.api.service.holistic.geo_utils import fetch_area_geojson, _guess_zone_f
 from app.conf.logging import logger
 from app.database.config.session import SessionLocal
 from app.database.models import Dataset
-from app.database.models.model_dataset import KIND_RASTER, KIND_VECTOR, KIND_TABLE, STATUS_READY, STATUS_FAILED
+from app.database.models.model_dataset import KIND_RASTER, KIND_VECTOR, KIND_TABLE, KIND_FILE, STATUS_READY, STATUS_FAILED
 
 VECTOR_LAYER = "data"
 LAT_NAMES = {"lat", "latitude", "lat_dd", "y", "y_coord", "ycoord", "northing_dd"}
@@ -246,6 +246,33 @@ def process_csv(ds: Dataset, workdir: Path) -> None:
     ds.info = {**info, "csv_mode": "table", "columns": list(df.columns)}
 
 
+# ---------------- excel ----------------
+def process_excel(ds: Dataset, workdir: Path) -> None:
+    """First sheet becomes a CSV next to the original, then goes through the CSV rules
+    (lat/lon -> points, zone names -> joined to zones, otherwise a table)."""
+    sheets = pd.read_excel(ds.source_path, sheet_name=None)
+    if not sheets:
+        raise ValueError("The workbook has no sheets")
+    name, df = next(iter(sheets.items()))
+    csv_path = workdir / "data.csv"
+    df.to_csv(csv_path, index=False)
+    original = ds.source_path
+    ds.source_path = str(csv_path)
+    try:
+        process_csv(ds, workdir)
+    finally:
+        ds.source_path = original
+    ds.info = {**(ds.info or {}), "sheet": str(name), "sheets": [str(s) for s in sheets]}
+
+
+# ---------------- any other file ----------------
+def process_file(ds: Dataset, workdir: Path) -> None:
+    """PDFs, documents, images ...: nothing to convert, they are served as uploaded."""
+    ds.kind = KIND_FILE
+    ds.file_path = ds.source_path
+    ds.info = {**(ds.info or {}), "extension": Path(ds.source_path).suffix.lower().lstrip(".")}
+
+
 PROCESSORS = {
     "geotiff": process_raster,
     "shapefile": process_vector,
@@ -253,6 +280,7 @@ PROCESSORS = {
     "gpkg": process_vector,
     "kml": process_vector,
     "csv": process_csv,
+    "excel": process_excel,
 }
 
 
@@ -264,7 +292,7 @@ def process_dataset(dataset_id: int) -> None:
             return
         workdir = Path(ds.source_path).parent
         try:
-            PROCESSORS[ds.source_format](ds, workdir)
+            PROCESSORS.get(ds.source_format, process_file)(ds, workdir)
             ds.status = STATUS_READY
             ds.error = None
         except Exception as exc:

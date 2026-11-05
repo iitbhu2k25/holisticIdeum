@@ -537,6 +537,8 @@ type Props = {
   onDrawnShapeChange?: (shape: DrawnShape | null) => void;
   /** Uploaded datasets switched on in the catalog. */
   datasets?: Dataset[];
+  /** Area uploaded datasets are clipped to; defaults to selectedZones, [] shows them unclipped. */
+  datasetClipZones?: string[];
   clipResults?: { id: string; title: string; result: ClipResult }[];
   layersPanel?: React.ReactNode;
   drawMode?: DrawMode;
@@ -588,6 +590,7 @@ export default function AdminMap({
   drawnShape = null,
   onDrawnShapeChange,
   datasets = [],
+  datasetClipZones,
   clipResults = [],
   layersPanel,
   drawMode,
@@ -1094,7 +1097,7 @@ export default function AdminMap({
         <StickyMapClickHandler enabled={stickyMode} onMapClick={onStickyMapClick} />
         <FitMapToGeoJSON data={selectedZoneGeojson || areaGeojson || basinGeojson} />
         <MapViewBroadcaster onViewChange={onViewChange} />
-        {datasets.map((ds) => <DatasetLayer key={`dataset-${ds.id}`} dataset={ds} clipZones={selectedZones} />)}
+        {datasets.map((ds) => <DatasetLayer key={`dataset-${ds.id}`} dataset={ds} clipZones={datasetClipZones ?? selectedZones} />)}
         {clipResults.map((c) => <ClipResultLayer key={c.id} result={c.result} title={c.title} />)}
         {children}
       </MapShell>

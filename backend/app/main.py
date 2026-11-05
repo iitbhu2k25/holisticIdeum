@@ -27,6 +27,7 @@ async def lifespan(app: FastAPI):
 
     # migrations and logins are run by start.sh, not on startup
     with celery_session() as db:
+        Dataset_service.ensure_schema(db)
         interrupted = Dataset_service.mark_interrupted(db)
     if interrupted:
         logger.warning("Marked %s interrupted dataset uploads as failed", interrupted)

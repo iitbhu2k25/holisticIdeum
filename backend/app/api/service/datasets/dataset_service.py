@@ -19,12 +19,12 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.api.exception.exceptions import JsonError
-from app.api.service.datasets import geoserver_publish
+from app.api.service.datasets import catalog, exports, geoserver_publish
 from app.api.service.datasets.processing import VECTOR_LAYER, process_dataset
 from app.api.service.holistic.geo_utils import DRAWN_PREFIX, MEDIA_DIR, reproject_geometries, resolve_zone_geometries
 from app.database.models import Dataset, User
 from app.database.models.model_dataset import (
-    CATEGORIES, KIND_RASTER, KIND_VECTOR, KIND_TABLE, STATUS_PROCESSING, STATUS_READY, STATUS_FAILED,
+    CATEGORIES, KIND_RASTER, KIND_VECTOR, KIND_TABLE, KIND_FILE, STATUS_PROCESSING, STATUS_READY, STATUS_FAILED,
 )
 
 MAX_UPLOAD_BYTES = 1024 ** 3  # 1 GB
@@ -38,6 +38,17 @@ FORMATS = {
     ".gpkg": ("gpkg", KIND_VECTOR),
     ".kml": ("kml", KIND_VECTOR),
     ".csv": ("csv", KIND_VECTOR),
+    ".xlsx": ("excel", KIND_TABLE),
+}
+# Shown in the browser (PDF viewer / <img> / text); every other file is only offered as a download.
+INLINE_TYPES = {
+    "pdf": "application/pdf",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+    "txt": "text/plain; charset=utf-8",
 }
 MAX_VIEW_FEATURES = 5000
 MAX_CLIP_FEATURES = 50000
@@ -67,9 +78,26 @@ def dataset_out(ds: Dataset) -> dict:
         "bbox": ds.bbox,
         "feature_count": ds.feature_count,
         "info": ds.info,
+        "uploader_name": ds.uploader_name,
         "uploaded_by": ds.uploader.email if ds.uploader else None,
+        "preview": _preview_type(ds),
+        "download_formats": exports.format_choices(ds.kind),
         "created_at": ds.created_at.isoformat(),
     }
+
+
+def _preview_type(ds: Dataset) -> str | None:
+    """How the Database viewer can open a plain file: 'pdf', 'image', 'text' or None (download only)."""
+    if ds.kind != KIND_FILE:
+        return None
+    ext = Path(ds.original_filename).suffix.lower().lstrip(".")
+    if ext == "pdf":
+        return "pdf"
+    if ext in ("png", "jpg", "jpeg", "gif", "webp"):
+        return "image"
+    if ext == "txt":
+        return "text"
+    return None
 
 
 def _ready(db: Session, dataset_id: int) -> Dataset:
@@ -118,14 +146,16 @@ class Dataset_service:
         return [{"key": k, "label": v} for k, v in CATEGORIES.items()]
 
     def upload(db: Session, user: User, file: UploadFile, category: str, criterion: str | None,
-               title: str | None, join_field: str | None) -> Dataset:
+               title: str | None, join_field: str | None, uploader_name: str | None = None) -> Dataset:
         if category not in CATEGORIES:
             raise JsonError(400, detail=f"Unknown category '{category}'", categories=list(CATEGORIES))
+        uploader_name = (uploader_name or "").strip()[:255]
+        if not uploader_name:
+            raise JsonError(400, detail="Enter the name of the person uploading the data")
         filename = Path(file.filename or "upload").name
         ext = Path(filename).suffix.lower()
-        if ext not in FORMATS:
-            raise JsonError(400, detail=f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(FORMATS))}")
-        source_format, kind = FORMATS[ext]
+        # geo formats are converted for the maps; anything else (pdf, docx, images, ...) is kept as a file
+        source_format, kind = FORMATS.get(ext, ((ext.lstrip(".") or "file")[:20], KIND_FILE))
 
         incoming = _datasets_dir() / "_incoming"
         incoming.mkdir(exist_ok=True)
@@ -152,13 +182,14 @@ class Dataset_service:
                         f"in {CATEGORIES.get(existing.category, existing.category)}"
                         f"{' / ' + existing.criterion if existing.criterion else ''} "
                         f"on {existing.created_at:%d %b %Y}"
-                        f"{' by ' + existing.uploader.email if existing.uploader else ''}."
+                        f"{' by ' + (existing.uploader_name or existing.uploader.email) if existing.uploader_name or existing.uploader else ''}."
                     ),
                     duplicate_of=existing.id,
                 )
 
             ds = Dataset(
                 uploaded_by=user.id,
+                uploader_name=uploader_name,
                 title=(title or Path(filename).stem).strip()[:255],
                 category=category,
                 criterion=(criterion or "").strip()[:255] or None,
@@ -180,7 +211,7 @@ class Dataset_service:
 
             workdir = _datasets_dir() / category / str(ds.id)
             workdir.mkdir(parents=True, exist_ok=True)
-            final = workdir / f"source{ext}"
+            final = workdir / f"source{ext if ext and len(ext) <= 10 else ''}"
             shutil.move(str(tmp), final)
             ds.source_path = str(final)
             db.commit()
@@ -216,10 +247,10 @@ class Dataset_service:
             raise JsonError(404, detail="Dataset not found")
         if "category" in data and data["category"] not in CATEGORIES:
             raise JsonError(400, detail=f"Unknown category '{data['category']}'")
-        for key in ("title", "category", "criterion"):
+        for key in ("title", "category", "criterion", "uploader_name"):
             if key in data and data[key] is not None:
                 value = str(data[key]).strip()[:255]
-                setattr(ds, key, value or None if key == "criterion" else value)
+                setattr(ds, key, (value or None) if key in ("criterion", "uploader_name") else value)
         db.commit()
         return dataset_out(ds)
 
@@ -247,6 +278,15 @@ class Dataset_service:
         db.delete(ds)
         db.commit()
         return {"ok": True}
+
+    def ensure_schema(db: Session) -> None:
+        """Columns added after the table was first created; start.sh's autogenerate also adds them."""
+        from sqlalchemy import text
+        try:
+            db.execute(text("ALTER TABLE datasets ADD COLUMN IF NOT EXISTS uploader_name VARCHAR(255)"))
+            db.commit()
+        except ProgrammingError:
+            db.rollback()
 
     def mark_interrupted(db: Session) -> int:
         """Called at startup: anything still 'processing' lost its worker when the server stopped."""
@@ -305,6 +345,69 @@ class Dataset_service:
             return _feature_collection(gdf, truncated=truncated, count=int(len(gdf)), clip_area=mapping(geom))
         raise JsonError(400, detail="Table datasets have no geometry to clip")
 
+    # ---------------- downloads ----------------
+    def original_file(db: Session, dataset_id: int) -> tuple[Path, str, str, bool]:
+        """(path, download name, media type, inline?) for the file as stored."""
+        ds = _ready(db, dataset_id)
+        if ds.kind == KIND_FILE:
+            ext = Path(ds.original_filename).suffix.lower().lstrip(".")
+            media = INLINE_TYPES.get(ext)
+            return Path(ds.file_path), ds.original_filename, media or "application/octet-stream", media is not None
+        path = Path(ds.file_path if ds.kind == KIND_RASTER else ds.source_path)
+        name = ds.original_filename if path == Path(ds.source_path) else f"{exports.safe_name(ds.title)}{path.suffix}"
+        return path, name, "application/octet-stream", False
+
+    def export(db: Session, dataset_id: int, fmt: str) -> tuple[Path, str, str, Path | None]:
+        """(path, download name, media type, temp folder to delete afterwards or None)."""
+        ds = _ready(db, dataset_id)
+        if ds.kind == KIND_RASTER:
+            if fmt != "tif":
+                raise JsonError(400, detail="Rasters download as GeoTIFF (tif)")
+            return Path(ds.file_path), f"{exports.safe_name(ds.title)}.tif", "image/tiff", None
+        if ds.kind == KIND_VECTOR:
+            gdf = gpd.read_file(ds.file_path, layer=VECTOR_LAYER, engine="pyogrio")
+            path, name, media = exports.write_vector(gdf, fmt, ds.title)
+            return path, name, media, path.parent
+        if ds.kind == KIND_TABLE:
+            df = pd.read_csv(ds.file_path, low_memory=False)
+            path, name, media = exports.write_table(df, fmt, ds.title)
+            return path, name, media, path.parent
+        raise JsonError(400, detail="Download this file in its original format")
+
+    def export_clip(db: Session, dataset_id: int, selected_zones, polygon, fmt: str) -> tuple[Path, str, str, Path]:
+        ds = _ready(db, dataset_id)
+        result = Dataset_service.clip(db, dataset_id, selected_zones, polygon)
+        return _export_clip_result(result, ds.kind, fmt, f"{ds.title}_clip")
+
+    # ---------------- pre-existing GeoServer layers ----------------
+    def geoserver_layers(force: bool = False) -> "list[dict]":
+        return [{**l, "download_formats": exports.format_choices(l["kind"])} for l in catalog.list_layers(force)]
+
+    def geoserver_clip(layer: str, selected_zones, polygon):
+        item = catalog.find_layer(layer)
+        geom = clip_geometry(selected_zones, polygon)
+        if item["kind"] == KIND_RASTER:
+            return catalog.clip_geoserver_raster(item, geom)
+        gdf = catalog.read_vector(item)
+        gdf = gpd.clip(gdf, geom) if len(gdf) else gdf
+        return _feature_collection(gdf, truncated=False, count=int(len(gdf)), clip_area=mapping(geom))
+
+    def geoserver_export(layer: str, fmt: str) -> tuple[Path, str, str, Path]:
+        item = catalog.find_layer(layer)
+        if item["kind"] == KIND_RASTER:
+            if fmt != "tif":
+                raise JsonError(400, detail="Rasters download as GeoTIFF (tif)")
+            path = exports.write_bytes(catalog.read_raster(item), f"{exports.safe_name(item['title'])}.tif")
+            return path, path.name, "image/tiff", path.parent
+        path, name, media = exports.write_vector(catalog.read_vector(item), fmt, item["title"])
+        return path, name, media, path.parent
+
+    def geoserver_export_clip(layer: str, selected_zones, polygon, fmt: str) -> tuple[Path, str, str, Path]:
+        item = catalog.find_layer(layer)
+        result = Dataset_service.geoserver_clip(layer, selected_zones, polygon)
+        return _export_clip_result(result, item["kind"], fmt, f"{item['title']}_clip")
+
+
     def _clip_raster(ds: Dataset, geom) -> tuple[bytes, dict]:
         path = ds.file_path
         with rasterio.open(path) as src:
@@ -349,3 +452,17 @@ class Dataset_service:
             with mem.open(**profile) as out:
                 out.write(clipped)
             return mem.read(), stats
+
+
+def _export_clip_result(result, kind: str, fmt: str, title: str) -> tuple[Path, str, str, Path]:
+    if kind == KIND_RASTER:
+        if fmt != "tif":
+            raise JsonError(400, detail="Rasters download as GeoTIFF (tif)")
+        content, _ = result
+        path = exports.write_bytes(content, f"{exports.safe_name(title)}.tif")
+        return path, path.name, "image/tiff", path.parent
+    features = result.get("features") or []
+    gdf = (gpd.GeoDataFrame.from_features(features, crs="EPSG:4326") if features
+           else gpd.GeoDataFrame({"geometry": []}, geometry="geometry", crs="EPSG:4326"))
+    path, name, media = exports.write_vector(gdf, fmt, title)
+    return path, name, media, path.parent

@@ -88,6 +88,14 @@ const navItems: NavItem[] = [
     ]
   },
   { label: 'Holistic Module', href: '/holistic' },
+  {
+    label: 'Database',
+    href: '/database',
+    tooltip: {
+      title: 'Database',
+      description: 'Every dataset in one place: uploaded files and the layers already on the map server. View them on a map, clip to zones or a drawn area, download in other formats and export the map as PDF.'
+    }
+  },
 
   {
     label: 'Dashboard',
@@ -114,9 +122,11 @@ export default function ResponsiveNavbar() {
 
   useEffect(() => setIsClient(true), []);
 
-  // The data uploader (superuser) only has the upload page, so no sections are shown.
+  // The data uploader (superuser) only has the upload page and the Database viewer.
   const { user } = useAuth();
-  const visibleNavItems = user?.role === 'superuser' ? [] : navItems;
+  const visibleNavItems = user?.role === 'superuser'
+    ? [{ label: 'Data upload', href: '/admin/datasets' }, ...navItems.filter((i) => i.href === '/database')]
+    : navItems;
 
   useEffect(() => {
     const handleClickOutside = () => setOpenDropdown(null);

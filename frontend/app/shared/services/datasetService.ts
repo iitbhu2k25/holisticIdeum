@@ -1,7 +1,8 @@
 import { apiFetch, apiUpload, errorMessage } from "../auth/authClient";
-import type { DatasetCategory } from "../config";
+import { BACKEND_URL, type DatasetCategory } from "../config";
 
-export type DatasetKind = "raster" | "vector" | "table";
+export type DatasetKind = "raster" | "vector" | "table" | "file";
+export type DownloadFormat = { key: string; label: string };
 export type DatasetStatus = "processing" | "ready" | "failed";
 
 export type Dataset = {
@@ -20,8 +21,29 @@ export type Dataset = {
   bbox: [number, number, number, number] | null;
   feature_count: number | null;
   info: Record<string, any>;
+  /** name typed on the upload form */
+  uploader_name: string | null;
+  /** email of the admin account that uploaded it */
   uploaded_by: string | null;
+  /** how a plain file opens in the viewer; null = download only */
+  preview: "pdf" | "image" | "text" | null;
+  download_formats: DownloadFormat[];
   created_at: string;
+};
+
+/** A layer that was already published on GeoServer before uploads existed. */
+export type GeoserverLayer = {
+  id: string;
+  source: "geoserver";
+  workspace: string;
+  group: string;
+  name: string;
+  /** "<workspace>:<name>" */
+  layer: string;
+  title: string;
+  kind: "raster" | "vector";
+  bbox: [number, number, number, number] | null;
+  download_formats: DownloadFormat[];
 };
 
 export type ClipArea = {
@@ -32,6 +54,39 @@ export type ClipArea = {
 export type RasterClip = { kind: "raster"; tiff: ArrayBuffer; stats: { min: number | null; max: number | null; mean: number | null; pixels: number } };
 export type VectorClip = { kind: "vector"; geojson: GeoJSON.FeatureCollection & { truncated?: boolean; count?: number } };
 export type ClipResult = RasterClip | VectorClip;
+
+/** Saves a response body as a file, using the server's file name when it sends one. */
+async function saveResponse(res: Response, fallbackName: string) {
+  if (!res.ok) throw new Error(await errorMessage(res, "Download failed"));
+  const disposition = res.headers.get("Content-Disposition") || "";
+  const star = /filename\*=(?:UTF-8'')?([^;]+)/i.exec(disposition);
+  const plain = /filename="?([^";]+)"?/i.exec(disposition);
+  const name = star ? decodeURIComponent(star[1].trim()) : plain ? plain[1] : fallbackName;
+  saveBlob(await res.blob(), name);
+}
+
+export function saveBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+const clipBody = (area: ClipArea, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ selected_zones: area.selectedZones ?? [], polygon: area.polygon ?? null, ...extra });
+
+async function readClip(res: Response): Promise<ClipResult> {
+  if (!res.ok) throw new Error(await errorMessage(res, "Clip failed"));
+  if ((res.headers.get("content-type") || "").includes("image/tiff")) {
+    const stats = JSON.parse(res.headers.get("X-Stats") || "{}");
+    return { kind: "raster", tiff: await res.arrayBuffer(), stats };
+  }
+  return { kind: "vector", geojson: await res.json() };
+}
 
 async function json<T>(res: Response, fallback: string): Promise<T> {
   if (!res.ok) throw new Error(await errorMessage(res, fallback));
@@ -48,12 +103,13 @@ export const datasetService = {
 
   upload: (
     file: File,
-    meta: { category: string; criterion?: string; title?: string; joinField?: string },
+    meta: { category: string; uploaderName: string; criterion?: string; title?: string; joinField?: string },
     onProgress: (fraction: number) => void,
   ) => {
     const form = new FormData();
     form.append("file", file);
     form.append("category", meta.category);
+    form.append("uploader_name", meta.uploaderName);
     if (meta.criterion) form.append("criterion", meta.criterion);
     if (meta.title) form.append("title", meta.title);
     if (meta.joinField) form.append("join_field", meta.joinField);
@@ -92,19 +148,57 @@ export const datasetService = {
   rows: async (id: number, offset = 0, limit = 100): Promise<{ columns: string[]; rows: Record<string, any>[]; total: number | null }> =>
     json(await apiFetch(`/api/datasets/${id}/rows?offset=${offset}&limit=${limit}`), "Could not load rows"),
 
-  clip: async (id: number, area: ClipArea): Promise<ClipResult> => {
-    const res = await apiFetch(`/api/datasets/${id}/clip`, {
+  clip: async (id: number, area: ClipArea): Promise<ClipResult> =>
+    readClip(await apiFetch(`/api/datasets/${id}/clip`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ selected_zones: area.selectedZones ?? [], polygon: area.polygon ?? null }),
-    });
-    if (!res.ok) throw new Error(await errorMessage(res, "Clip failed"));
-    if ((res.headers.get("content-type") || "").includes("image/tiff")) {
-      const stats = JSON.parse(res.headers.get("X-Stats") || "{}");
-      return { kind: "raster", tiff: await res.arrayBuffer(), stats };
-    }
-    return { kind: "vector", geojson: await res.json() };
-  },
+      body: clipBody(area),
+    })),
+
+  /** URL of the stored file; PDFs / images / text open in the browser. */
+  fileUrl: (id: number) => `${BACKEND_URL}/api/datasets/${id}/file`,
+
+  /** Whole dataset, as uploaded ("original") or converted to another format. */
+  download: async (ds: Dataset, format = "original") =>
+    saveResponse(await apiFetch(`/api/datasets/${ds.id}/download?format=${encodeURIComponent(format)}`), ds.original_filename),
+
+  /** Only the part inside the zones / drawn area, in the chosen format. */
+  downloadClip: async (ds: Dataset, area: ClipArea, format: string) =>
+    saveResponse(
+      await apiFetch(`/api/datasets/${ds.id}/clip`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: clipBody(area, { format }),
+      }),
+      `${ds.title}_clip.${format}`,
+    ),
+
+  // ---- layers already on GeoServer ----
+  geoserverLayers: async (refresh = false): Promise<GeoserverLayer[]> =>
+    json(await apiFetch(`/api/datasets/geoserver/layers${refresh ? "?refresh=true" : ""}`), "Could not load GeoServer layers"),
+
+  geoserverClip: async (layer: GeoserverLayer, area: ClipArea): Promise<ClipResult> =>
+    readClip(await apiFetch(`/api/datasets/geoserver/clip`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: clipBody(area, { layer: layer.layer }),
+    })),
+
+  geoserverDownload: async (layer: GeoserverLayer, format: string) =>
+    saveResponse(
+      await apiFetch(`/api/datasets/geoserver/download?layer=${encodeURIComponent(layer.layer)}&format=${encodeURIComponent(format)}`),
+      `${layer.name}.${format}`,
+    ),
+
+  geoserverDownloadClip: async (layer: GeoserverLayer, area: ClipArea, format: string) =>
+    saveResponse(
+      await apiFetch(`/api/datasets/geoserver/clip`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: clipBody(area, { layer: layer.layer, format }),
+      }),
+      `${layer.name}_clip.${format}`,
+    ),
 };
 
 export function formatBytes(bytes: number): string {

@@ -48,6 +48,8 @@ export type MapShellProps = {
   drawMode?: DrawMode;
   onDrawModeChange?: (mode: DrawMode) => void;
   onControls?: (controls: MapControls) => void;
+  /** the Leaflet map and the wrapper element, e.g. for exporting the map as a PDF */
+  onReady?: (map: L.Map, element: HTMLDivElement) => void;
   className?: string;
   children?: ReactNode;
 };
@@ -99,7 +101,7 @@ function CoordinateReadout({ map }: { map: L.Map }) {
     };
   }, [map]);
   return (
-    <div className="pointer-events-none absolute bottom-2 right-14 z-[800] rounded-md bg-white/90 px-2 py-1 font-mono text-[11px] text-slate-600 shadow-sm ring-1 ring-slate-200">
+    <div data-export-ignore className="pointer-events-none absolute bottom-2 right-14 z-[800] rounded-md bg-white/90 px-2 py-1 font-mono text-[11px] text-slate-600 shadow-sm ring-1 ring-slate-200">
       {pos ? `Lat ${pos.lat.toFixed(5)}, Lng ${pos.lng.toFixed(5)}` : "Lat --, Lng --"}
     </div>
   );
@@ -155,6 +157,7 @@ export default function MapShell({
   drawMode: controlledDrawMode,
   onDrawModeChange,
   onControls,
+  onReady,
   className = "",
   children,
 }: MapShellProps) {
@@ -198,6 +201,10 @@ export default function MapShell({
     onControls({ fitHome, toggleFullscreen, zoomIn: () => map.zoomIn(), zoomOut: () => map.zoomOut() });
   }, [map, onControls, fitHome, toggleFullscreen]);
 
+  useEffect(() => {
+    if (map && wrapperRef.current) onReady?.(map, wrapperRef.current);
+  }, [map, onReady]);
+
   const toggleDraw = (mode: DrawMode) => {
     setPanel(null);
     setDrawMode((current) => (current === mode ? null : mode));
@@ -231,7 +238,7 @@ export default function MapShell({
       </MapContainer>
 
       {tools !== false && interactive ? (
-        <div className="absolute right-3 top-3 z-[900] flex flex-col items-end gap-2">
+        <div data-export-ignore className="absolute right-3 top-3 z-[900] flex flex-col items-end gap-2">
           <div className="relative flex flex-col gap-2">
             {has("layers") && layersPanel ? (
               <RailButton title="Layers" active={panel === "layers"} onClick={() => setPanel(panel === "layers" ? null : "layers")}>
@@ -294,13 +301,13 @@ export default function MapShell({
       ) : null}
 
       {drawMode ? (
-        <div className="pointer-events-none absolute left-1/2 top-3 z-[900] -translate-x-1/2 rounded-full bg-slate-900/85 px-4 py-1.5 text-xs font-medium text-white shadow">
+        <div data-export-ignore className="pointer-events-none absolute left-1/2 top-3 z-[900] -translate-x-1/2 rounded-full bg-slate-900/85 px-4 py-1.5 text-xs font-medium text-white shadow">
           {drawMode === "polygon" ? "Click to add points · double-click or Enter to finish · Esc to cancel" : "Drag to draw a rectangle · Esc to cancel"}
         </div>
       ) : null}
 
       {has("zoom") && interactive && map ? (
-        <div className="absolute bottom-10 right-3 z-[900] flex flex-col overflow-hidden rounded-xl bg-white shadow-md ring-1 ring-slate-200">
+        <div data-export-ignore className="absolute bottom-10 right-3 z-[900] flex flex-col overflow-hidden rounded-xl bg-white shadow-md ring-1 ring-slate-200">
           <button type="button" title="Zoom in" onClick={() => map.zoomIn()} className="flex h-9 w-9 items-center justify-center text-slate-700 hover:bg-slate-50">
             <Plus className="h-4 w-4" />
           </button>

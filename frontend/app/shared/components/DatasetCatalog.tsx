@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, Eye, EyeOff, Loader2, Scissors, Table2, X } from "lucide-react";
+import { Download, Eye, EyeOff, FileText, Loader2, Scissors, Table2, X } from "lucide-react";
 import { DATASET_CATEGORIES } from "../config";
 import { ClipResult, Dataset, datasetService, formatBytes } from "../services/datasetService";
 import { categoryColor, RAMP_CSS } from "../map/styles";
@@ -40,7 +40,7 @@ function download(name: string, data: BlobPart, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function RowsDialog({ dataset, onClose }: { dataset: Dataset; onClose: () => void }) {
+export function RowsDialog({ dataset, onClose }: { dataset: Dataset; onClose: () => void }) {
   const [page, setPage] = useState(0);
   const [data, setData] = useState<{ columns: string[]; rows: Record<string, any>[]; total: number | null } | null>(null);
   const [error, setError] = useState("");
@@ -224,12 +224,17 @@ export default function DatasetCatalog({
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-0.5">
-                      {ds.kind !== "raster" ? (
+                      {ds.kind === "file" ? (
+                        <a href={datasetService.fileUrl(ds.id)} target="_blank" rel="noopener noreferrer" title="Open document" className="rounded p-1.5 text-slate-500 hover:bg-slate-100">
+                          <FileText className="h-4 w-4" />
+                        </a>
+                      ) : null}
+                      {ds.kind === "table" || ds.kind === "vector" ? (
                         <button type="button" title="View attribute table" onClick={() => setRowsFor(ds)} className="rounded p-1.5 text-slate-500 hover:bg-slate-100">
                           <Table2 className="h-4 w-4" />
                         </button>
                       ) : null}
-                      {ds.kind !== "table" ? (
+                      {ds.kind === "raster" || ds.kind === "vector" ? (
                         <>
                           <button
                             type="button"

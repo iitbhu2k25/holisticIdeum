@@ -11,8 +11,9 @@ import { loadDatasets } from "../../shared/components/DatasetCatalog";
 import { useAuth } from "../../shared/auth/useAuth";
 
 const MAX_BYTES = 1024 ** 3;
-const ACCEPT = ".tif,.tiff,.zip,.geojson,.json,.gpkg,.kml,.csv";
+// any file is accepted; geo formats become map layers, everything else is kept as a document
 const OTHER = "__other__";
+const NAME_KEY = "dss_uploader_name";
 
 type QueueItem = {
   key: string;
@@ -26,7 +27,8 @@ const FORMAT_HELP = [
   ["Raster", "GeoTIFF (.tif) with a coordinate system"],
   ["Shapefile", ".zip containing .shp, .shx, .dbf and .prj"],
   ["Vector", "GeoJSON, GeoPackage (.gpkg) or KML"],
-  ["CSV", "lat/lon columns → points; otherwise a column with zone names (A, B, …) is joined to the zones; otherwise kept as a table"],
+  ["CSV / Excel", "lat/lon columns → points; otherwise a column with zone names (A, B, …) is joined to the zones; otherwise kept as a table"],
+  ["Any other file", "PDF, Word, PowerPoint, images, text … are stored as they are; PDFs and images open in the Database viewer, the rest can be downloaded"],
 ];
 
 function StatusBadge({ ds }: { ds: Dataset }) {
@@ -43,6 +45,7 @@ function datasetNote(ds: Dataset): string {
     return `Joined to zones on "${i.join_column}" (${i.matched_rows} rows)${missed}`;
   }
   if (i.csv_mode === "table") return "No coordinates or zone names found — kept as a table";
+  if (ds.kind === "file") return ds.preview ? `Document · opens in the Database viewer` : "Document · download only";
   if (ds.kind === "raster" && i.crs) return `${i.width}×${i.height} px · ${i.bands} band · ${i.crs}`;
   if (i.geometry_types) return i.geometry_types.join(", ");
   return "";
@@ -54,6 +57,7 @@ export default function DatasetAdminPage() {
   const [criterion, setCriterion] = useState("");
   const [otherCriterion, setOtherCriterion] = useState("");
   const [title, setTitle] = useState("");
+  const [uploaderName, setUploaderName] = useState("");
   const [joinField, setJoinField] = useState("");
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -78,6 +82,14 @@ export default function DatasetAdminPage() {
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  // remember who is uploading on this computer
+  useEffect(() => {
+    try { setUploaderName(localStorage.getItem(NAME_KEY) || ""); } catch { /* storage unavailable */ }
+  }, []);
+  useEffect(() => {
+    try { if (uploaderName.trim()) localStorage.setItem(NAME_KEY, uploaderName.trim()); } catch { /* storage unavailable */ }
+  }, [uploaderName]);
 
   // poll while anything is still being processed
   useEffect(() => {
@@ -114,6 +126,7 @@ export default function DatasetAdminPage() {
           item.file,
           {
             category,
+            uploaderName: uploaderName.trim(),
             criterion: chosenCriterion || undefined,
             title: waiting.length === 1 && title.trim() ? title.trim() : undefined,
             joinField: joinField.trim() || undefined,
@@ -148,7 +161,7 @@ export default function DatasetAdminPage() {
   };
 
   const shown = filter === "all" ? datasets : datasets.filter((d) => d.category === filter);
-  const hasCsv = queue.some((q) => q.state === "waiting" && q.file.name.toLowerCase().endsWith(".csv"));
+  const hasCsv = queue.some((q) => q.state === "waiting" && /\.(csv|xlsx)$/i.test(q.file.name));
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8">
@@ -167,6 +180,20 @@ export default function DatasetAdminPage() {
       <div className="grid gap-6 lg:grid-cols-[380px_1fr]">
         {/* ── upload form ── */}
         <section className="h-fit space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <label className="block">
+            <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Uploaded by <span className="text-red-500">*</span>
+            </span>
+            <input
+              value={uploaderName}
+              onChange={(e) => setUploaderName(e.target.value)}
+              placeholder="Your full name"
+              autoComplete="name"
+              className={`w-full rounded-lg border px-3 py-2 text-sm ${uploaderName.trim() ? "border-slate-300" : "border-amber-400 bg-amber-50/40"}`}
+            />
+            {!uploaderName.trim() ? <span className="mt-1 block text-[11px] text-amber-700">Enter your name before uploading</span> : null}
+          </label>
+
           <div>
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Category</p>
             <div className="grid grid-cols-2 gap-2">
@@ -214,8 +241,8 @@ export default function DatasetAdminPage() {
           >
             <CloudUpload className="mb-2 h-8 w-8 text-sky-600" />
             <p className="text-sm font-medium text-slate-700">Drop files here or click to choose</p>
-            <p className="mt-1 text-xs text-slate-500">TIFF · zipped shapefile · GeoJSON · GPKG · KML · CSV — up to 1 GB each</p>
-            <input ref={fileInput} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
+            <p className="mt-1 text-xs text-slate-500">TIFF · zipped shapefile · GeoJSON · GPKG · KML · CSV · Excel · PDF · any document — up to 1 GB each</p>
+            <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
           </div>
 
           {hasCsv ? (
@@ -255,7 +282,7 @@ export default function DatasetAdminPage() {
             <button
               type="button"
               onClick={startUpload}
-              disabled={uploading || !queue.some((q) => q.state === "waiting") || (criterion === OTHER && !otherCriterion.trim())}
+              disabled={uploading || !uploaderName.trim() || !queue.some((q) => q.state === "waiting") || (criterion === OTHER && !otherCriterion.trim())}
               className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-sky-700 py-2.5 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
             >
               {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <CloudUpload className="h-4 w-4" />}
@@ -317,7 +344,9 @@ export default function DatasetAdminPage() {
                   {datasetNote(ds) ? <p className="mt-0.5 text-xs text-slate-400">{datasetNote(ds)}</p> : null}
                   {ds.error ? <p className="mt-1 rounded bg-red-50 px-2 py-1 text-xs text-red-700">{ds.error}</p> : null}
                   <p className="mt-0.5 text-[11px] text-slate-400">
-                    {new Date(ds.created_at).toLocaleString()}{ds.uploaded_by ? ` · ${ds.uploaded_by}` : ""}
+                    {new Date(ds.created_at).toLocaleString()}
+                    {ds.uploader_name ? <> · uploaded by <span className="font-medium text-slate-600">{ds.uploader_name}</span></> : null}
+                    {ds.uploaded_by ? ` (${ds.uploaded_by})` : ""}
                   </p>
                 </div>
                 <div className="flex items-center gap-1">

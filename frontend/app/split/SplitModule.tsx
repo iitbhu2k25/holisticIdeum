@@ -63,7 +63,11 @@ export type SplitSession = {
   masterCollapsed?: boolean;
   drawnPolygon?: DrawnShape | null;
   visibleDatasetIds?: number[];
+  clipMode?: ClipMode;
 };
+
+/** How layers are cut: not at all (whole study area), to the chosen zones (∩ a drawing, if any), or to a drawing only. */
+export type ClipMode = "none" | "zones" | "polygon";
 
 const SAVE_DEBOUNCE_MS = 1500;
 const newSessionId = () => `session-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -122,8 +126,7 @@ export default function SplitModule() {
   const [viewerScale, setViewerScale] = useState(0.75);
   const [mapView, setMapView] = useState<{ center: [number, number]; zoom: number } | null>(null);
   const [selectedZones, setSelectedZones] = useState<string[]>([]);
-  // zones sent to every layer / analysis: the selected zones plus the drawn area, if any
-  const analysisZones = useMemo(() => withDrawnArea(selectedZones, drawnShape), [selectedZones, drawnShape]);
+  const [clipMode, setClipMode] = useState<ClipMode>("zones");
   const [stickyNotes, setStickyNotes] = useState<StickyNote[]>([]);
   const [activeEditors, setActiveEditors] = useState<Record<string, string>>({});
   const [masterStickyMode, setMasterStickyMode] = useState(false);
@@ -195,7 +198,25 @@ export default function SplitModule() {
     )).sort();
   }, [areaGeojson]);
 
+  // zones sent to every layer / analysis:
+  //  none    -> every zone, i.e. the whole study area with no zone-wise cut (uploaded data unclipped)
+  //  zones   -> the selected zones, narrowed to the drawn area if there is one
+  //  polygon -> the drawn area only
+  const analysisZones = useMemo(() => {
+    if (clipMode === "none") return availableZones;
+    if (clipMode === "polygon") return withDrawnArea([], drawnShape);
+    return withDrawnArea(selectedZones, drawnShape);
+  }, [clipMode, availableZones, selectedZones, drawnShape]);
+  const datasetClipZones = clipMode === "none" ? [] : analysisZones;
+
+  // a drawing made with "No clip" chosen is meant to be used, so switch to polygon clipping
+  const handleDrawnShapeChange = useCallback((shape: DrawnShape | null) => {
+    setDrawnShape(shape);
+    if (shape) setClipMode((m) => (m === "none" ? "polygon" : m));
+  }, []);
+
   const handleZoneClick = useCallback((zoneName: string) => {
+    setClipMode("zones");
     setSelectedZones((prev) => (prev[0] === zoneName ? [] : [zoneName]));
   }, []);
 
@@ -214,7 +235,7 @@ export default function SplitModule() {
   }, []);
 
   const selectedZoneGeojson = useMemo(() => {
-    if (!areaGeojson?.features?.length || selectedZones.length === 0) return null;
+    if (clipMode !== "zones" || !areaGeojson?.features?.length || selectedZones.length === 0) return null;
 
     const features = areaGeojson.features.filter((feature) => selectedZones.includes(getZoneName(feature)));
     if (!features.length) return null;
@@ -223,7 +244,7 @@ export default function SplitModule() {
       type: "FeatureCollection" as const,
       features,
     };
-  }, [areaGeojson, selectedZones]);
+  }, [areaGeojson, selectedZones, clipMode]);
 
   const handleCreateStickyNote = useCallback((note: Omit<StickyNote, "id">) => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -423,9 +444,9 @@ export default function SplitModule() {
 
   useEffect(() => {
     if (!mountedRef.current) return;
-    sessionRef.current = { ...sessionRef.current, drawnPolygon: drawnShape, visibleDatasetIds, lastActivityAt: Date.now() };
+    sessionRef.current = { ...sessionRef.current, drawnPolygon: drawnShape, visibleDatasetIds, clipMode, lastActivityAt: Date.now() };
     persistIfActive(sessionRef.current);
-  }, [drawnShape, visibleDatasetIds]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [drawnShape, visibleDatasetIds, clipMode]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   function addMark(mark: SplitMark) {
     const s = sessionRef.current;
@@ -496,6 +517,7 @@ export default function SplitModule() {
     if (s.mapView) setMapView(s.mapView);
     if (s.masterCollapsed !== undefined) setMasterCollapsed(s.masterCollapsed);
     if (s.drawnPolygon) setDrawnShape(s.drawnPolygon);
+    if (s.clipMode) setClipMode(s.clipMode);
     if (s.visibleDatasetIds?.length) setVisibleDatasetIds(s.visibleDatasetIds);
     // Restore per-module criteria
     if (s.activeCriteria?.length) setAviralCriteria(s.activeCriteria);
@@ -579,7 +601,7 @@ export default function SplitModule() {
 
   const activeDataCategory = DATASET_CATEGORIES.find((c) => c.label === activeModule);
   const moduleDatasets = useMemo(
-    () => (activeDataCategory ? datasets.filter((d) => d.status === "ready" && d.kind !== "table" && d.category === activeDataCategory.key) : []),
+    () => (activeDataCategory ? datasets.filter((d) => d.status === "ready" && (d.kind === "raster" || d.kind === "vector") && d.category === activeDataCategory.key) : []),
     [datasets, activeDataCategory],
   );
 
@@ -647,8 +669,9 @@ export default function SplitModule() {
           aviralTiff={activeTiffForModule}
           onBasemapChange={setBasemap}
           drawnShape={drawnShape}
-          onDrawnShapeChange={setDrawnShape}
+          onDrawnShapeChange={handleDrawnShapeChange}
           datasets={visibleDatasets}
+          datasetClipZones={datasetClipZones}
           // controls live in the master panel toolbar, not on the map
           tools={["zoom", "coords", "scale"]}
           drawMode={drawMode}
@@ -773,6 +796,8 @@ export default function SplitModule() {
         onResetAllSTP={handleResetAllSTP}
         onActiveCombinedMetaChange={setActiveCombinedMeta}
         hasDrawnArea={!!drawnShape}
+        clipMode={clipMode}
+        onClipModeChange={setClipMode}
         uploadedDatasets={moduleDatasets}
         visibleDatasetIds={visibleDatasetIds}
         onToggleDataset={(id) => setVisibleDatasetIds((ids) => (ids.includes(id) ? ids.filter((i) => i !== id) : [...ids, id]))}

@@ -11,11 +11,13 @@ CATEGORIES = {
     "arth": "Arth Ganga",
     "gyan": "Gyan Ganga",
     "jeevant": "Jeevant Ganga",
+    "other": "Other",
 }
 
 KIND_RASTER = "raster"
 KIND_VECTOR = "vector"
 KIND_TABLE = "table"
+KIND_FILE = "file"  # any other document (pdf, docx, images, ...) kept as uploaded
 
 STATUS_PROCESSING = "processing"
 STATUS_READY = "ready"
@@ -27,10 +29,13 @@ class Dataset(Base):
 
     raster -> Cloud-Optimised GeoTIFF (tiled + overviews) published to GeoServer
     vector -> GeoPackage in EPSG:4326 with a spatial index (shapefile / geojson / gpkg / kml / csv)
-    table  -> CSV without coordinates that could not be joined to zones
+    table  -> CSV / Excel without coordinates that could not be joined to zones
+    file   -> anything else (PDF, Word, images, ...), stored as uploaded for preview / download
     """
     __tablename__ = "datasets"
     uploaded_by: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True)
+    # the person who supplied the data (typed on the upload form; the login may be a shared admin account)
+    uploader_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(20), index=True, nullable=False)
     criterion: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)

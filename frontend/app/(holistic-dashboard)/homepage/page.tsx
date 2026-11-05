@@ -63,7 +63,7 @@ export default function HomePage() {
           <p className="mt-2 text-slate-600">Each pillar has its own criteria and data. Open one to explore, or bring them together in the Holistic module.</p>
         </div>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {DATASET_CATEGORIES.map((c) => (
+          {DATASET_CATEGORIES.filter((c) => PILLARS[c.key]).map((c) => (
             <Link
               key={c.key}
               href={PILLARS[c.key].href}
