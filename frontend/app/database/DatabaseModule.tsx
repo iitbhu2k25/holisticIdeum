@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "leaflet/dist/leaflet.css";
 import type L from "leaflet";
 import {
-  Database, Eye, EyeOff, FileDown, FileText, Layers, Loader2, Locate, RefreshCw, Scissors, Search, Table2, X,
+  ChevronDown, ChevronsDownUp, ChevronsUpDown, Database, Eye, EyeOff, FileDown, FileText, Layers, Loader2, Locate,
+  PanelLeftClose, RefreshCw, Scissors, Search, SlidersHorizontal, Table2, X,
 } from "lucide-react";
 import MapShell from "../shared/map/MapShell";
 import type { DrawMode, DrawnShape } from "../shared/map/DrawLayer";
@@ -15,7 +16,7 @@ import { useLocationSelection } from "../shared/hooks/useLocationSelection";
 import { withDrawnArea } from "../shared/drawnArea";
 import { datasetService, GeoserverLayer } from "../shared/services/datasetService";
 import type { BasemapType } from "../shared/types";
-import { canMap, DbItem, fromDataset, fromLayer, KIND_LABEL } from "./items";
+import { canMap, DbItem, fromDataset, fromLayer, groupItems, KIND_LABEL } from "./items";
 import { ItemLayer, ZonesLayer } from "./components/MapLayers";
 import DocumentViewer from "./components/DocumentViewer";
 import DownloadMenu from "./components/DownloadMenu";
@@ -24,10 +25,10 @@ type ClipMode = "none" | "zones" | "polygon" | "both";
 type SourceFilter = "all" | "upload" | "geoserver";
 
 const CLIP_MODES: { key: ClipMode; label: string; hint: string }[] = [
-  { key: "none", label: "No clip", hint: "Layers are shown in full" },
+  { key: "none", label: "Full", hint: "Layers are shown in full" },
   { key: "zones", label: "Zones", hint: "Clip to one or more zones" },
-  { key: "polygon", label: "Polygon", hint: "Clip to a polygon / rectangle you draw" },
-  { key: "both", label: "Zones ∩ polygon", hint: "Clip to the part of the zones inside your drawing" },
+  { key: "polygon", label: "Drawn", hint: "Clip to a polygon / rectangle you draw" },
+  { key: "both", label: "Zones ∩ drawn", hint: "Clip to the part of the zones inside your drawing" },
 ];
 
 // same zone-name lookup as the Split module, so the names match what the backend clips by
@@ -67,6 +68,8 @@ export default function DatabaseModule() {
   const [pdfTitle, setPdfTitle] = useState("");
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfOpen, setPdfOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(true);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
   const loadLayers = useCallback((refresh = false) => {
     setGsLoading(true);
@@ -97,14 +100,13 @@ export default function DatabaseModule() {
     );
   }, [items, search, source, kind]);
 
-  const groups = useMemo(() => {
-    const out = new Map<string, DbItem[]>();
-    for (const i of shown) {
-      const g = `${i.source === "upload" ? "Uploaded" : "Pre-existing"} · ${i.group}`;
-      out.set(g, [...(out.get(g) ?? []), i]);
-    }
-    return [...out.entries()];
-  }, [shown]);
+  const groups = useMemo(() => groupItems(shown), [shown]);
+  const groupId = (g: { source: string; name: string }) => `${g.source}|${g.name}`;
+  const toggleGroup = (id: string) =>
+    setCollapsed((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  // while searching every group is open, so no match is hidden
+  const isCollapsed = (id: string) => !search.trim() && collapsed.has(id);
+  const allCollapsed = groups.length > 0 && groups.every((g) => collapsed.has(groupId(g)));
 
   const zones = useMemo(
     () => Array.from(new Set((areaGeojson?.features ?? []).map(zoneName).filter(Boolean))).sort(),
@@ -292,9 +294,36 @@ export default function DatabaseModule() {
           {(dsLoading || gsLoading) && !items.length ? <p className="text-sm text-slate-500">Loading…</p> : null}
           {!shown.length && !(dsLoading || gsLoading) ? <p className="py-8 text-center text-sm text-slate-400">No data matches the filters.</p> : null}
 
-          {groups.map(([group, list]) => (
-            <section key={group} className="mb-4">
-              <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-400">{group} <span className="font-normal">({list.length})</span></p>
+          {groups.length ? (
+            <div className="mb-2 flex justify-end">
+              <button type="button" onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(groups.map(groupId)))}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-800">
+                {allCollapsed ? <ChevronsUpDown className="h-3.5 w-3.5" /> : <ChevronsDownUp className="h-3.5 w-3.5" />}
+                {allCollapsed ? "Expand all" : "Collapse all"}
+              </button>
+            </div>
+          ) : null}
+          {groups.map((g, gi) => {
+            const id = groupId(g);
+            const list = g.items;
+            const closed = isCollapsed(id);
+            const firstOfSource = gi === 0 || groups[gi - 1].source !== g.source;
+            return (
+            <section key={id} className="mb-3">
+              {firstOfSource ? (
+                <p className={`mb-2 flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.08em] text-slate-400 ${gi ? "mt-5" : ""}`}>
+                  {g.source === "upload" ? "Uploaded data" : "Pre-existing layers"}
+                  <span className="h-px flex-1 bg-slate-200" />
+                </p>
+              ) : null}
+              <button type="button" onClick={() => toggleGroup(id)} aria-expanded={!closed}
+                className="mb-1.5 flex w-full items-center gap-2 rounded-md px-1 py-1 text-left hover:bg-slate-50">
+                <span className="h-3.5 w-1 shrink-0 rounded-full" style={{ background: g.color }} />
+                <span className="truncate text-[13px] font-semibold text-slate-800">{g.name}</span>
+                <span className="rounded-full bg-slate-100 px-1.5 text-[10px] font-semibold text-slate-500">{list.length}</span>
+                <ChevronDown className={`ml-auto h-4 w-4 shrink-0 text-slate-400 transition-transform ${closed ? "-rotate-90" : ""}`} />
+              </button>
+              {closed ? null : (
               <ul className="space-y-1.5">
                 {list.map((item) => {
                   const on = visible.includes(item.key);
@@ -348,8 +377,10 @@ export default function DatabaseModule() {
                   );
                 })}
               </ul>
+              )}
             </section>
-          ))}
+            );
+          })}
         </div>
       </aside>
 
@@ -380,77 +411,103 @@ export default function DatabaseModule() {
         </MapShell>
 
         {/* clip + export controls */}
-        <div data-export-ignore className="absolute left-3 top-3 z-[950] w-[min(340px,calc(100%-80px))] space-y-2">
-          <div className="rounded-xl bg-white/95 p-2.5 shadow-lg ring-1 ring-slate-200 backdrop-blur">
-            <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-500">
-              <Scissors className="h-3.5 w-3.5" /> Clip
-            </p>
-            <div className="grid grid-cols-4 gap-1">
-              {CLIP_MODES.map((m) => (
-                <button key={m.key} type="button" title={m.hint} onClick={() => setClipMode(m.key)}
-                  className={`rounded-md px-1 py-1.5 text-[11px] font-semibold leading-tight ${clipMode === m.key ? "bg-orange-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}>
-                  {m.label}
-                </button>
-              ))}
-            </div>
-            {useZones ? (
-              <div className="mt-2">
-                <div className="mb-1 flex items-center justify-between text-[10px] text-slate-500">
-                  <span>Zones {selectedZones.length ? `(${selectedZones.length})` : ""}</span>
-                  <span className="space-x-2">
-                    <button type="button" onClick={() => setSelectedZones(zones)} className="font-semibold text-sky-700 hover:underline">All</button>
-                    <button type="button" onClick={() => setSelectedZones([])} className="font-semibold text-red-600 hover:underline">Clear</button>
-                  </span>
-                </div>
-                <div className="flex max-h-20 flex-wrap gap-1 overflow-y-auto">
-                  {zones.map((z) => (
-                    <button key={z} type="button" onClick={() => toggleZone(z)}
-                      className={`min-w-[28px] rounded px-1.5 py-0.5 text-[11px] font-semibold ${selectedZones.includes(z) ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}>
-                      {z}
-                    </button>
-                  ))}
-                  {!zones.length ? <span className="text-[11px] text-slate-400">Loading zones…</span> : null}
-                </div>
-              </div>
-            ) : null}
-            {usePolygon ? (
-              <div className="mt-2 flex items-center gap-2 text-[11px]">
-                <span className={drawnShape ? "text-emerald-700" : "text-slate-500"}>{drawnShape ? "✓ Polygon drawn" : "No polygon yet"}</span>
-                <button type="button" onClick={() => setDrawMode("polygon")} className="rounded bg-slate-100 px-2 py-0.5 font-semibold text-slate-700 hover:bg-slate-200">Draw</button>
-                <button type="button" onClick={() => setDrawMode("rectangle")} className="rounded bg-slate-100 px-2 py-0.5 font-semibold text-slate-700 hover:bg-slate-200">Rectangle</button>
-                {drawnShape ? <button type="button" onClick={() => setDrawnShape(null)} className="font-semibold text-red-600 hover:underline">Clear</button> : null}
-              </div>
-            ) : null}
-            {clipMissing ? <p className="mt-2 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-800">{clipMissing}</p> : null}
-            {clipActive ? <p className="mt-2 text-[11px] text-orange-700">Visible layers and downloads use <strong>{clipLabel}</strong>.</p> : null}
-          </div>
-
-          <div className="flex gap-2">
-            <button type="button" onClick={() => setPdfOpen((o) => !o)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow ring-1 ring-slate-200 hover:bg-white">
-              <FileDown className="h-4 w-4" /> Export map PDF
+        <div data-export-ignore className="absolute left-3 top-3 z-[950] w-[min(320px,calc(100%-80px))]">
+          {!toolsOpen ? (
+            <button type="button" onClick={() => setToolsOpen(true)} title="Show map tools"
+              className="inline-flex items-center gap-2 rounded-lg bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-md ring-1 ring-slate-200 hover:bg-slate-50">
+              <SlidersHorizontal className="h-4 w-4 text-sky-700" /> Map tools
+              {clipActive ? <span className="h-2 w-2 rounded-full bg-orange-500" title="Clip active" /> : null}
+              {visibleItems.length ? <span className="rounded-full bg-slate-100 px-1.5 text-[10px] text-slate-600">{visibleItems.length} on</span> : null}
             </button>
-            {visibleItems.length ? (
-              <button type="button" onClick={() => setVisible([])}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-600 shadow ring-1 ring-slate-200 hover:bg-white">
-                <Layers className="h-4 w-4" /> Hide all ({visibleItems.length})
-              </button>
-            ) : null}
-          </div>
-          {pdfOpen ? (
-            <div className="rounded-xl bg-white p-2.5 shadow-lg ring-1 ring-slate-200">
-              <label className="block text-[11px] font-semibold text-slate-500">
-                Map title
-                <input value={pdfTitle} onChange={(e) => setPdfTitle(e.target.value)} placeholder={visibleItems.length === 1 ? visibleItems[0].title : "Database map"}
-                  className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1 text-sm font-normal text-slate-800" />
-              </label>
-              <p className="mt-1 text-[10px] text-slate-400">A4 landscape with legend, scale bar, north arrow and the clip area.</p>
-              <button type="button" onClick={exportPdf} disabled={pdfBusy}
-                className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-sky-700 py-1.5 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-60">
-                {pdfBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileDown className="h-3.5 w-3.5" />} Download PDF
+          ) : (
+          <div className="overflow-hidden rounded-xl bg-white shadow-lg ring-1 ring-slate-200">
+            <div className="flex items-center gap-2 border-b border-slate-100 bg-slate-50/80 px-3 py-2">
+              <SlidersHorizontal className="h-4 w-4 text-sky-700" />
+              <span className="text-xs font-semibold text-slate-800">Map tools</span>
+              <span className="ml-auto text-[10px] text-slate-400">{visibleItems.length} layer{visibleItems.length === 1 ? "" : "s"} on map</span>
+              <button type="button" onClick={() => setToolsOpen(false)} title="Hide map tools" className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700">
+                <PanelLeftClose className="h-3.5 w-3.5" />
               </button>
             </div>
-          ) : null}
+
+            <div className="space-y-2 p-3">
+              <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.08em] text-slate-500">
+                <Scissors className="h-3 w-3" /> Clip extent
+              </p>
+              <div className="grid grid-cols-4 rounded-lg bg-slate-100 p-0.5" role="radiogroup" aria-label="Clip extent">
+                {CLIP_MODES.map((m) => (
+                  <button key={m.key} type="button" title={m.hint} role="radio" aria-checked={clipMode === m.key} onClick={() => setClipMode(m.key)}
+                    className={`rounded-md px-1 py-1.5 text-[11px] font-semibold leading-tight transition ${clipMode === m.key ? "bg-white text-sky-800 shadow-sm ring-1 ring-slate-200" : "text-slate-500 hover:text-slate-800"}`}>
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              {useZones ? (
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[10px] text-slate-500">
+                    <span>Zones {selectedZones.length ? `· ${selectedZones.length} selected` : ""}</span>
+                    <span className="space-x-2">
+                      <button type="button" onClick={() => setSelectedZones(zones)} className="font-semibold text-sky-700 hover:underline">All</button>
+                      <button type="button" onClick={() => setSelectedZones([])} className="font-semibold text-slate-500 hover:text-red-600 hover:underline">Clear</button>
+                    </span>
+                  </div>
+                  <div className="flex max-h-20 flex-wrap gap-1 overflow-y-auto">
+                    {zones.map((z) => (
+                      <button key={z} type="button" onClick={() => toggleZone(z)}
+                        className={`min-w-[28px] rounded border px-1.5 py-0.5 text-[11px] font-semibold ${selectedZones.includes(z) ? "border-sky-700 bg-sky-700 text-white" : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"}`}>
+                        {z}
+                      </button>
+                    ))}
+                    {!zones.length ? <span className="text-[11px] text-slate-400">Loading zones…</span> : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {usePolygon ? (
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <span className={`mr-auto ${drawnShape ? "font-medium text-emerald-700" : "text-slate-500"}`}>{drawnShape ? "✓ Area drawn" : "No area drawn"}</span>
+                  <button type="button" onClick={() => setDrawMode("polygon")} className="rounded border border-slate-200 px-2 py-0.5 font-semibold text-slate-700 hover:bg-slate-50">Polygon</button>
+                  <button type="button" onClick={() => setDrawMode("rectangle")} className="rounded border border-slate-200 px-2 py-0.5 font-semibold text-slate-700 hover:bg-slate-50">Rectangle</button>
+                  {drawnShape ? <button type="button" onClick={() => setDrawnShape(null)} title="Clear drawing" className="rounded p-0.5 text-slate-400 hover:text-red-600"><X className="h-3.5 w-3.5" /></button> : null}
+                </div>
+              ) : null}
+
+              {clipMissing ? <p className="rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-800 ring-1 ring-amber-200">{clipMissing}</p> : null}
+              {clipActive ? (
+                <p className="rounded-md bg-orange-50 px-2 py-1 text-[11px] text-orange-800 ring-1 ring-orange-200">
+                  Layers and downloads clipped to <strong>{clipLabel}</strong>
+                </p>
+              ) : null}
+            </div>
+
+            <div className="flex gap-2 border-t border-slate-100 px-3 py-2">
+              <button type="button" onClick={() => setPdfOpen((o) => !o)} aria-expanded={pdfOpen}
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold ${pdfOpen ? "bg-sky-50 text-sky-800 ring-1 ring-sky-200" : "bg-sky-700 text-white hover:bg-sky-800"}`}>
+                <FileDown className="h-3.5 w-3.5" /> Export PDF
+              </button>
+              <button type="button" onClick={() => setVisible([])} disabled={!visibleItems.length}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">
+                <Layers className="h-3.5 w-3.5" /> Hide all
+              </button>
+            </div>
+
+            {pdfOpen ? (
+              <div className="border-t border-slate-100 bg-slate-50/60 px-3 py-2.5">
+                <label className="block text-[11px] font-semibold text-slate-600">
+                  Map title
+                  <input value={pdfTitle} onChange={(e) => setPdfTitle(e.target.value)} placeholder={visibleItems.length === 1 ? visibleItems[0].title : "Database map"}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-sm font-normal text-slate-800" />
+                </label>
+                <p className="mt-1 text-[10px] text-slate-400">A4 landscape with legend, scale bar, north arrow and the clip area.</p>
+                <button type="button" onClick={exportPdf} disabled={pdfBusy}
+                  className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-sky-700 py-1.5 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-60">
+                  {pdfBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileDown className="h-3.5 w-3.5" />} Download PDF
+                </button>
+              </div>
+            ) : null}
+          </div>
+          )}
         </div>
 
         {docFor?.dataset ? <DocumentViewer dataset={docFor.dataset} onClose={() => setDocFor(null)} /> : null}

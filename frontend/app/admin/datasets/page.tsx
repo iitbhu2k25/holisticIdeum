@@ -66,6 +66,7 @@ export default function DatasetAdminPage() {
   const [filter, setFilter] = useState<string>("all");
   const fileInput = useRef<HTMLInputElement>(null);
   const uploading = queue.some((q) => q.state === "uploading");
+  const isOther = category === "other";
 
   const criteriaOptions = useMemo(() => {
     const stage = DATASET_CATEGORIES.find((c) => c.key === category)!.stageIndex;
@@ -117,7 +118,7 @@ export default function DatasetAdminPage() {
     setQueue((prev) => prev.map((q) => (q.key === key ? { ...q, ...change } : q)));
 
   const startUpload = async () => {
-    const chosenCriterion = criterion === OTHER ? otherCriterion.trim() : criterion;
+    const chosenCriterion = isOther || criterion === OTHER ? otherCriterion.trim() : criterion;
     const waiting = queue.filter((q) => q.state === "waiting");
     for (const item of waiting) {
       patch(item.key, { state: "uploading", progress: 0 });
@@ -160,6 +161,12 @@ export default function DatasetAdminPage() {
     await refresh();
   };
 
+  // types already used under Other, offered as suggestions so the same type is spelled the same way
+  const otherTypes = useMemo(
+    () => Array.from(new Set(datasets.filter((d) => d.category === "other" && d.criterion).map((d) => d.criterion as string))).sort(),
+    [datasets],
+  );
+
   const shown = filter === "all" ? datasets : datasets.filter((d) => d.category === filter);
   const hasCsv = queue.some((q) => q.state === "waiting" && /\.(csv|xlsx)$/i.test(q.file.name));
 
@@ -201,7 +208,7 @@ export default function DatasetAdminPage() {
                 <button
                   key={c.key}
                   type="button"
-                  onClick={() => { setCategory(c.key); setCriterion(""); }}
+                  onClick={() => { setCategory(c.key); setCriterion(""); setOtherCriterion(""); }}
                   className={`rounded-lg border px-2 py-2 text-left text-sm font-medium transition ${
                     category === c.key ? "border-transparent text-white shadow" : "border-slate-200 text-slate-700 hover:bg-slate-50"
                   }`}
@@ -213,6 +220,24 @@ export default function DatasetAdminPage() {
             </div>
           </div>
 
+          {isOther ? (
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Type of data <span className="text-red-500">*</span>
+              </span>
+              <input
+                value={otherCriterion}
+                onChange={(e) => setOtherCriterion(e.target.value)}
+                placeholder="e.g. Village report, STP report, Rainfall data"
+                list="other-types"
+                className={`w-full rounded-lg border px-3 py-2 text-sm ${otherCriterion.trim() ? "border-slate-300" : "border-amber-400 bg-amber-50/40"}`}
+              />
+              <datalist id="other-types">
+                {otherTypes.map((t) => <option key={t} value={t} />)}
+              </datalist>
+              {!otherCriterion.trim() ? <span className="mt-1 block text-[11px] text-amber-700">Say what kind of data this is — it becomes its own group in the Database</span> : null}
+            </label>
+          ) : (
           <label className="block">
             <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Criterion</span>
             <select value={criterion} onChange={(e) => setCriterion(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
@@ -224,6 +249,7 @@ export default function DatasetAdminPage() {
               <input value={otherCriterion} onChange={(e) => setOtherCriterion(e.target.value)} placeholder="Criterion name" className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
             ) : null}
           </label>
+          )}
 
           <label className="block">
             <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Title <span className="font-normal normal-case text-slate-400">(optional, single file)</span></span>
@@ -282,7 +308,7 @@ export default function DatasetAdminPage() {
             <button
               type="button"
               onClick={startUpload}
-              disabled={uploading || !uploaderName.trim() || !queue.some((q) => q.state === "waiting") || (criterion === OTHER && !otherCriterion.trim())}
+              disabled={uploading || !uploaderName.trim() || !queue.some((q) => q.state === "waiting") || ((isOther || criterion === OTHER) && !otherCriterion.trim())}
               className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-sky-700 py-2.5 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
             >
               {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <CloudUpload className="h-4 w-4" />}

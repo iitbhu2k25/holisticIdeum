@@ -1,8 +1,8 @@
 """generated on start
 
-Revision ID: 51368ecd3038
+Revision ID: a81c777ed19a
 Revises: 
-Create Date: 2026-11-05 05:07:10.230480
+Create Date: 2026-11-05 11:39:52.012029
 
 """
 from typing import Sequence, Union
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = '51368ecd3038'
+revision: str = 'a81c777ed19a'
 down_revision: Union[str, None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -50,6 +50,7 @@ def upgrade() -> None:
     op.create_index(op.f('ix_users_id'), 'users', ['id'], unique=False)
     op.create_table('datasets',
     sa.Column('uploaded_by', sa.Integer(), nullable=True),
+    sa.Column('uploader_name', sa.String(length=255), nullable=True),
     sa.Column('title', sa.String(length=255), nullable=False),
     sa.Column('category', sa.String(length=20), nullable=False),
     sa.Column('criterion', sa.String(length=255), nullable=True),

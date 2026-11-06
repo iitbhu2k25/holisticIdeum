@@ -149,6 +149,9 @@ class Dataset_service:
                title: str | None, join_field: str | None, uploader_name: str | None = None) -> Dataset:
         if category not in CATEGORIES:
             raise JsonError(400, detail=f"Unknown category '{category}'", categories=list(CATEGORIES))
+        # "Other" has no fixed criteria, so the uploader names the kind of data (stored as the criterion)
+        if category == "other" and not (criterion or "").strip():
+            raise JsonError(400, detail="Enter what type of data this is for the Other category")
         uploader_name = (uploader_name or "").strip()[:255]
         if not uploader_name:
             raise JsonError(400, detail="Enter the name of the person uploading the data")
