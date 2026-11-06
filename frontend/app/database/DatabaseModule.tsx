@@ -69,7 +69,8 @@ export default function DatabaseModule() {
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfOpen, setPdfOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(true);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // groups start collapsed; this holds the ones the user opened
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   const loadLayers = useCallback((refresh = false) => {
     setGsLoading(true);
@@ -103,10 +104,10 @@ export default function DatabaseModule() {
   const groups = useMemo(() => groupItems(shown), [shown]);
   const groupId = (g: { source: string; name: string }) => `${g.source}|${g.name}`;
   const toggleGroup = (id: string) =>
-    setCollapsed((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+    setExpanded((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   // while searching every group is open, so no match is hidden
-  const isCollapsed = (id: string) => !search.trim() && collapsed.has(id);
-  const allCollapsed = groups.length > 0 && groups.every((g) => collapsed.has(groupId(g)));
+  const isCollapsed = (id: string) => !search.trim() && !expanded.has(id);
+  const allCollapsed = groups.every((g) => isCollapsed(groupId(g)));
 
   const zones = useMemo(
     () => Array.from(new Set((areaGeojson?.features ?? []).map(zoneName).filter(Boolean))).sort(),
@@ -296,7 +297,7 @@ export default function DatabaseModule() {
 
           {groups.length ? (
             <div className="mb-2 flex justify-end">
-              <button type="button" onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(groups.map(groupId)))}
+              <button type="button" onClick={() => setExpanded(allCollapsed ? new Set(groups.map(groupId)) : new Set())}
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-800">
                 {allCollapsed ? <ChevronsUpDown className="h-3.5 w-3.5" /> : <ChevronsDownUp className="h-3.5 w-3.5" />}
                 {allCollapsed ? "Expand all" : "Collapse all"}

@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, CheckCircle2, CloudUpload, FileUp, Loader2, RefreshCw, RotateCcw, Trash2, XCircle,
+  AlertTriangle, CheckCircle2, ChevronDown, ChevronsDownUp, ChevronsUpDown, CloudUpload, FileUp, Loader2, RefreshCw,
+  RotateCcw, Trash2, XCircle,
 } from "lucide-react";
 import { DATASET_CATEGORIES } from "../../shared/config";
 import { STAGE_CONFIGS } from "../../shared/criteria-configs";
@@ -64,6 +65,8 @@ export default function DatasetAdminPage() {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [listError, setListError] = useState("");
   const [filter, setFilter] = useState<string>("all");
+  // category groups start collapsed; this holds the ones opened
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const fileInput = useRef<HTMLInputElement>(null);
   const uploading = queue.some((q) => q.state === "uploading");
   const isOther = category === "other";
@@ -168,6 +171,26 @@ export default function DatasetAdminPage() {
   );
 
   const shown = filter === "all" ? datasets : datasets.filter((d) => d.category === filter);
+  // Ganga order, then each Other type A–Z; titles A–Z inside a group
+  const groups = useMemo(() => {
+    const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+    const map = new Map<string, { name: string; color: string; order: number; items: Dataset[] }>();
+    for (const ds of shown) {
+      const idx = DATASET_CATEGORIES.findIndex((c) => c.key === ds.category);
+      const cat = DATASET_CATEGORIES[idx];
+      const name = ds.category === "other" ? `Other · ${ds.criterion || "General"}` : cat?.label ?? ds.category_label;
+      const g = map.get(name) ?? { name, color: cat?.color ?? "#64748b", order: idx < 0 ? DATASET_CATEGORIES.length : idx, items: [] };
+      g.items.push(ds);
+      map.set(name, g);
+    }
+    const out = [...map.values()].sort((a, b) => a.order - b.order || byName(a.name, b.name));
+    for (const g of out) g.items.sort((a, b) => byName(a.title, b.title));
+    return out;
+  }, [shown]);
+  const toggleGroup = (name: string) =>
+    setExpanded((prev) => { const n = new Set(prev); if (n.has(name)) n.delete(name); else n.add(name); return n; });
+  const allCollapsed = groups.every((g) => !expanded.has(g.name));
+
   const hasCsv = queue.some((q) => q.state === "waiting" && /\.(csv|xlsx)$/i.test(q.file.name));
 
   return (
@@ -353,8 +376,34 @@ export default function DatasetAdminPage() {
           {listError ? <p className="p-4 text-sm text-red-600">{listError}</p> : null}
           {!shown.length && !listError ? <p className="p-8 text-center text-sm text-slate-400">No datasets uploaded yet.</p> : null}
 
-          <ul className="divide-y divide-slate-100">
-            {shown.map((ds) => (
+          {groups.length ? (
+            <div className="flex justify-end px-4 pt-2">
+              <button type="button" onClick={() => setExpanded(allCollapsed ? new Set(groups.map((g) => g.name)) : new Set())}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-800">
+                {allCollapsed ? <ChevronsUpDown className="h-3.5 w-3.5" /> : <ChevronsDownUp className="h-3.5 w-3.5" />}
+                {allCollapsed ? "Expand all" : "Collapse all"}
+              </button>
+            </div>
+          ) : null}
+
+          {groups.map((g) => {
+            const open = expanded.has(g.name);
+            const processing = g.items.filter((d) => d.status === "processing").length;
+            const failed = g.items.filter((d) => d.status === "failed").length;
+            return (
+          <section key={g.name} className="border-b border-slate-100 last:border-b-0">
+            <button type="button" onClick={() => toggleGroup(g.name)} aria-expanded={open}
+              className="flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-slate-50">
+              <span className="h-4 w-1 shrink-0 rounded-full" style={{ background: g.color }} />
+              <span className="text-sm font-semibold text-slate-800">{g.name}</span>
+              <span className="rounded-full bg-slate-100 px-2 text-[11px] font-semibold text-slate-500">{g.items.length}</span>
+              {processing ? <span className="inline-flex items-center gap-1 text-[11px] text-sky-700"><Loader2 className="h-3 w-3 animate-spin" />{processing} processing</span> : null}
+              {failed ? <span className="text-[11px] font-medium text-red-600">{failed} failed</span> : null}
+              <ChevronDown className={`ml-auto h-4 w-4 text-slate-400 transition-transform ${open ? "" : "-rotate-90"}`} />
+            </button>
+            {open ? (
+          <ul className="divide-y divide-slate-100 border-t border-slate-100">
+            {g.items.map((ds) => (
               <li key={ds.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
                 <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: DATASET_CATEGORIES.find((c) => c.key === ds.category)?.color }} />
                 <div className="min-w-0 flex-1">
@@ -388,6 +437,10 @@ export default function DatasetAdminPage() {
               </li>
             ))}
           </ul>
+            ) : null}
+          </section>
+            );
+          })}
         </section>
       </div>
     </div>
