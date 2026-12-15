@@ -11,7 +11,7 @@ CATEGORIES = {
     "arth": "Arth Ganga",
     "gyan": "Gyan Ganga",
     "jeevant": "Jeevant Ganga",
-    "other": "Other",
+    "other": "Base / Common Data",
 }
 
 KIND_RASTER = "raster"

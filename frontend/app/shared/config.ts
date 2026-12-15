@@ -18,8 +18,8 @@ export const DATASET_CATEGORIES = [
   { key: "arth", label: "Arth Ganga", stageIndex: 3, color: "#d97706" },
   { key: "gyan", label: "Gyan Ganga", stageIndex: 4, color: "#4f46e5" },
   { key: "jeevant", label: "Jeevant Ganga", stageIndex: 5, color: "#16a34a" },
-  // anything that doesn't belong to one Ganga theme (reports, reference documents, ...)
-  { key: "other", label: "Other", stageIndex: -1, color: "#64748b" },
+  // foundation GIS layers used across every pillar — not a theme on their own
+  { key: "other", label: "Base / Common Data", stageIndex: -1, color: "#475569" },
 ] as const;
 
 export type DatasetCategory = (typeof DATASET_CATEGORIES)[number]["key"];

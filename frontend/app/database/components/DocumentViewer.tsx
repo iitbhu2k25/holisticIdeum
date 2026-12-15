@@ -23,7 +23,8 @@ export default function DocumentViewer({ dataset, onClose }: { dataset: Dataset;
   const download = () => datasetService.download(dataset).catch((e) => alert(e.message));
 
   return (
-    <div className="absolute inset-3 z-[1000] flex flex-col overflow-hidden rounded-xl bg-white shadow-2xl ring-1 ring-slate-200">
+    <div className="fixed inset-0 z-[3100] flex items-center justify-center bg-slate-950/50 p-4" onClick={onClose}>
+      <div className="flex h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-md border border-slate-300 bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
       <div className="flex items-center gap-3 border-b px-4 py-2.5">
         <FileText className="h-5 w-5 shrink-0 text-slate-500" />
         <div className="min-w-0 flex-1">
@@ -70,6 +71,7 @@ export default function DocumentViewer({ dataset, onClose }: { dataset: Dataset;
             </button>
           </div>
         ) : null}
+      </div>
       </div>
     </div>
   );

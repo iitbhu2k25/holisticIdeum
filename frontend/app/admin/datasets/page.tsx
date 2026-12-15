@@ -6,7 +6,7 @@ import {
   RotateCcw, Trash2, XCircle,
 } from "lucide-react";
 import { DATASET_CATEGORIES } from "../../shared/config";
-import { STAGE_CONFIGS } from "../../shared/criteria-configs";
+import { getDictionaryCriteriaGroups } from "../../shared/data-dictionary";
 import { Dataset, datasetService, formatBytes } from "../../shared/services/datasetService";
 import { loadDatasets } from "../../shared/components/DatasetCatalog";
 import { useAuth } from "../../shared/auth/useAuth";
@@ -71,10 +71,14 @@ export default function DatasetAdminPage() {
   const uploading = queue.some((q) => q.state === "uploading");
   const isOther = category === "other";
 
-  const criteriaOptions = useMemo(() => {
-    const stage = DATASET_CATEGORIES.find((c) => c.key === category)!.stageIndex;
-    return STAGE_CONFIGS[stage]?.criteria ?? [];
-  }, [category]);
+  const criteriaGroups = useMemo(() => getDictionaryCriteriaGroups(category), [category]);
+  const selectedEntry = useMemo(() => {
+    for (const g of criteriaGroups) {
+      const found = g.items.find((i) => i.value === criterion);
+      if (found) return found;
+    }
+    return null;
+  }, [criteriaGroups, criterion]);
 
   const refresh = useCallback(async () => {
     try {
@@ -121,7 +125,7 @@ export default function DatasetAdminPage() {
     setQueue((prev) => prev.map((q) => (q.key === key ? { ...q, ...change } : q)));
 
   const startUpload = async () => {
-    const chosenCriterion = isOther || criterion === OTHER ? otherCriterion.trim() : criterion;
+    const chosenCriterion = criterion === OTHER ? otherCriterion.trim() : criterion;
     const waiting = queue.filter((q) => q.state === "waiting");
     for (const item of waiting) {
       patch(item.key, { state: "uploading", progress: 0 });
@@ -178,7 +182,7 @@ export default function DatasetAdminPage() {
     for (const ds of shown) {
       const idx = DATASET_CATEGORIES.findIndex((c) => c.key === ds.category);
       const cat = DATASET_CATEGORIES[idx];
-      const name = ds.category === "other" ? `Other · ${ds.criterion || "General"}` : cat?.label ?? ds.category_label;
+      const name = ds.category === "other" ? `Base / Common Data · ${ds.criterion || "General"}` : cat?.label ?? ds.category_label;
       const g = map.get(name) ?? { name, color: cat?.color ?? "#64748b", order: idx < 0 ? DATASET_CATEGORIES.length : idx, items: [] };
       g.items.push(ds);
       map.set(name, g);
@@ -225,54 +229,72 @@ export default function DatasetAdminPage() {
           </label>
 
           <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Category</p>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Classification Pillar (1–7)</p>
             <div className="grid grid-cols-2 gap-2">
-              {DATASET_CATEGORIES.map((c) => (
+              {DATASET_CATEGORIES.map((c, idx) => (
                 <button
                   key={c.key}
                   type="button"
                   onClick={() => { setCategory(c.key); setCriterion(""); setOtherCriterion(""); }}
-                  className={`rounded-lg border px-2 py-2 text-left text-sm font-medium transition ${
-                    category === c.key ? "border-transparent text-white shadow" : "border-slate-200 text-slate-700 hover:bg-slate-50"
-                  }`}
+                  className={`rounded-md border px-2.5 py-2 text-left text-xs font-semibold ${
+                    category === c.key ? "border-transparent text-white" : "border-slate-200 text-slate-700 hover:bg-slate-50"
+                  } ${c.key === "other" ? "col-span-2" : ""}`}
                   style={category === c.key ? { background: c.color } : undefined}
                 >
-                  {c.label}
+                  {idx + 1}. {c.label}
                 </button>
               ))}
             </div>
           </div>
 
-          {isOther ? (
-            <label className="block">
-              <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Type of data <span className="text-red-500">*</span>
-              </span>
-              <input
-                value={otherCriterion}
-                onChange={(e) => setOtherCriterion(e.target.value)}
-                placeholder="e.g. Village report, STP report, Rainfall data"
-                list="other-types"
-                className={`w-full rounded-lg border px-3 py-2 text-sm ${otherCriterion.trim() ? "border-slate-300" : "border-amber-400 bg-amber-50/40"}`}
-              />
-              <datalist id="other-types">
-                {otherTypes.map((t) => <option key={t} value={t} />)}
-              </datalist>
-              {!otherCriterion.trim() ? <span className="mt-1 block text-[11px] text-amber-700">Say what kind of data this is — it becomes its own group in the Database</span> : null}
-            </label>
-          ) : (
           <label className="block">
-            <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Criterion</span>
-            <select value={criterion} onChange={(e) => setCriterion(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
-              <option value="">— none —</option>
-              {criteriaOptions.map((c) => <option key={c} value={c}>{c}</option>)}
-              <option value={OTHER}>Other…</option>
+            <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Parameter / Data Classification {isOther ? <span className="text-red-500">*</span> : null}
+            </span>
+            <select
+              value={criterion}
+              onChange={(e) => setCriterion(e.target.value)}
+              className={`w-full rounded-lg border px-3 py-2 text-sm ${isOther && !criterion ? "border-amber-400 bg-amber-50/40" : "border-slate-300"}`}
+            >
+              <option value="">{isOther ? "— select base / common layer —" : "— none —"}</option>
+              {criteriaGroups.map((g) => (
+                <optgroup key={g.parent} label={g.parent}>
+                  {g.items.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}{item.origin === "dss" ? " [SLCR DSS]" : ""}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+              <option value={OTHER}>Other / Custom…</option>
             </select>
+            {selectedEntry ? (
+              <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                <span className={`rounded px-1.5 py-0.5 font-semibold ${selectedEntry.origin === "dss" ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200" : "bg-slate-100 text-slate-700"}`}>
+                  {selectedEntry.origin === "dss" ? "SLCR DSS Calculated" : "Collected / External"}
+                </span>
+                <span>{selectedEntry.dataType}</span>
+                <span>· {selectedEntry.source}</span>
+              </span>
+            ) : null}
             {criterion === OTHER ? (
-              <input value={otherCriterion} onChange={(e) => setOtherCriterion(e.target.value)} placeholder="Criterion name" className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              <>
+                <input
+                  value={otherCriterion}
+                  onChange={(e) => setOtherCriterion(e.target.value)}
+                  placeholder={isOther ? "e.g. Base boundary, Orthoimagery" : "Parameter / criterion name"}
+                  list="other-types"
+                  className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                <datalist id="other-types">
+                  {otherTypes.map((t) => <option key={t} value={t} />)}
+                </datalist>
+              </>
+            ) : null}
+            {isOther && (!criterion || (criterion === OTHER && !otherCriterion.trim())) ? (
+              <span className="mt-1 block text-[11px] text-amber-700">Select or specify which base/common data layer this is</span>
             ) : null}
           </label>
-          )}
 
           <label className="block">
             <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Title <span className="font-normal normal-case text-slate-400">(optional, single file)</span></span>
@@ -331,7 +353,7 @@ export default function DatasetAdminPage() {
             <button
               type="button"
               onClick={startUpload}
-              disabled={uploading || !uploaderName.trim() || !queue.some((q) => q.state === "waiting") || ((isOther || criterion === OTHER) && !otherCriterion.trim())}
+              disabled={uploading || !uploaderName.trim() || !queue.some((q) => q.state === "waiting") || (isOther && (!criterion || (criterion === OTHER && !otherCriterion.trim()))) || (criterion === OTHER && !otherCriterion.trim())}
               className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-sky-700 py-2.5 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
             >
               {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <CloudUpload className="h-4 w-4" />}

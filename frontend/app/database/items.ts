@@ -1,5 +1,7 @@
-// One list entry on the Database page: an uploaded dataset or a layer already on GeoServer.
-import { DATASET_CATEGORIES } from "../shared/config";
+// One list entry on the Database page: an uploaded dataset or a layer already on GeoServer,
+// classified against the SRMT–DSS Master Data Dictionary (Pillars 1–7).
+import { DATASET_CATEGORIES, type DatasetCategory } from "../shared/config";
+import { matchDictionaryEntry, type DataOrigin } from "../shared/data-dictionary";
 import type { Dataset, DatasetKind, DownloadFormat, GeoserverLayer } from "../shared/services/datasetService";
 import { formatBytes } from "../shared/services/datasetService";
 
@@ -8,8 +10,17 @@ export type DbItem = {
   source: "upload" | "geoserver";
   title: string;
   kind: DatasetKind;
+  pillarKey: DatasetCategory | "geoserver";
+  pillarNumber: number;
+  pillarLabel: string;
+  criterion: string | null;
+  origin: DataOrigin;
+  dataTypeLabel: string;
+  sourceLabel: string;
+  remark: string;
+  dictionaryEntryId: string | null;
   group: string;
-  /** position of the group in the list: uploaded categories in Ganga order, then pre-existing layers */
+  /** position of the group in the list: Pillars 1–7, then pre-existing GeoServer layers */
   groupOrder: number;
   color: string;
   /** short format / size / uploader line */
@@ -37,22 +48,38 @@ export function fromDataset(ds: Dataset): DbItem {
   const catIndex = DATASET_CATEGORIES.findIndex((c) => c.key === ds.category);
   const cat = DATASET_CATEGORIES[catIndex];
   const isOther = ds.category === "other";
+  const pillarNumber = catIndex >= 0 ? catIndex + 1 : 7;
+  const pillarLabel = cat?.label ?? ds.category_label ?? ds.category;
+  const matched = matchDictionaryEntry(ds.category, ds.criterion, ds.title);
+
+  const ext = (ds.original_filename.split(".").pop() || "file").toUpperCase();
   const parts = [
-    ds.kind === "file" ? (ds.original_filename.split(".").pop() || "file").toUpperCase() : ds.source_format,
+    ds.kind === "file" ? ext : ds.source_format.toUpperCase(),
     formatBytes(ds.size_bytes),
   ];
-  if (ds.feature_count != null && ds.kind !== "file") parts.push(`${ds.feature_count.toLocaleString()} ${ds.kind === "table" ? "rows" : "features"}`);
-  if (ds.uploader_name) parts.push(`by ${ds.uploader_name}`);
-  // the criterion leads the line for Ganga categories; for Other it is the group name itself
+  if (ds.feature_count != null && ds.kind !== "file") {
+    parts.push(`${ds.feature_count.toLocaleString()} ${ds.kind === "table" ? "rows" : "features"}`);
+  }
+  if (ds.uploader_name) parts.push(`Source: ${ds.uploader_name}`);
   if (ds.criterion && !isOther) parts.unshift(ds.criterion);
+
   return {
     key: `ds-${ds.id}`,
     source: "upload",
     title: ds.title,
     kind: ds.kind,
-    group: isOther ? `Other · ${ds.criterion || "General"}` : cat?.label ?? ds.category_label ?? ds.category,
+    pillarKey: ds.category,
+    pillarNumber,
+    pillarLabel,
+    criterion: ds.criterion,
+    origin: matched?.origin ?? "external",
+    dataTypeLabel: matched?.dataType ?? KIND_LABEL[ds.kind],
+    sourceLabel: matched?.source ?? (ds.uploader_name || "Uploaded Dataset"),
+    remark: matched?.remark ?? "",
+    dictionaryEntryId: matched?.id ?? null,
+    group: isOther ? `${pillarNumber}. Base / Common Data · ${ds.criterion || "General"}` : `${pillarNumber}. ${pillarLabel}`,
     groupOrder: catIndex < 0 ? DATASET_CATEGORIES.length : catIndex,
-    color: cat?.color ?? "#64748b",
+    color: cat?.color ?? "#475569",
     meta: parts.join(" · "),
     bbox: ds.bbox,
     formats: ds.download_formats ?? [],
@@ -61,11 +88,22 @@ export function fromDataset(ds: Dataset): DbItem {
 }
 
 export function fromLayer(layer: GeoserverLayer): DbItem {
+  const matched = matchDictionaryEntry(null, null, layer.title || layer.name);
+  const isDssWs = layer.workspace === "raster_work" || layer.workspace.startsWith("dss_");
   return {
     key: `gs-${layer.layer}`,
     source: "geoserver",
     title: layer.title === layer.name ? layer.name.replace(/_/g, " ") : layer.title,
     kind: layer.kind,
+    pillarKey: matched?.pillarKey ?? "geoserver",
+    pillarNumber: matched?.pillarNumber ?? 99,
+    pillarLabel: matched?.pillarLabel ?? layer.group,
+    criterion: matched?.cleanName ?? null,
+    origin: matched?.origin ?? (isDssWs ? "dss" : "external"),
+    dataTypeLabel: matched?.dataType ?? KIND_LABEL[layer.kind],
+    sourceLabel: matched?.source ?? `GeoServer (${layer.workspace})`,
+    remark: matched?.remark ?? "",
+    dictionaryEntryId: matched?.id ?? null,
     group: layer.group,
     groupOrder: 100,
     color: GEOSERVER_COLORS[layer.workspace] ?? "#334155",
@@ -82,7 +120,7 @@ const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric
 
 export type ItemGroup = { name: string; source: DbItem["source"]; color: string; items: DbItem[] };
 
-/** Uploaded data first (Aviral → Jeevant, then each Other type A–Z), then pre-existing layers; names A–Z inside each group. */
+/** Uploaded data first (Pillars 1–7 in order), then pre-existing GeoServer layers; names A–Z inside each group. */
 export function groupItems(items: DbItem[]): ItemGroup[] {
   const map = new Map<string, ItemGroup & { order: number }>();
   for (const i of items) {
