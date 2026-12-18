@@ -4,6 +4,7 @@ GeoServer mounts backend/media at /opt/geoserver/medias (docker-compose.yml), so
 registered in place instead of being streamed over REST — a 1 GB raster is never copied twice.
 """
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 
@@ -101,7 +102,7 @@ def publish_vector(gpkg_path: Path, layer: str, table: str) -> str:
         "dataStore": {
             "name": layer,
             "connectionParameters": {"entry": [
-                {"@key": "database", "$": f"file://{_geoserver_path(gpkg_path)}"},
+                {"@key": "database", "$": f"file://{quote(_geoserver_path(gpkg_path), safe='/')}"},
                 {"@key": "dbtype", "$": "geopkg"},
             ]},
         }

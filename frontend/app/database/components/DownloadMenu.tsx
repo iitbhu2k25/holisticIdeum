@@ -16,7 +16,7 @@ export default function DownloadMenu({
   item: DbItem;
   clipArea: ClipArea | null;
   clipLabel: string;
-  variant?: "icon" | "button";
+  variant?: "icon" | "button" | "ghost";
 }) {
   const [open, setOpen] = useState(false);
 
@@ -30,6 +30,16 @@ export default function DownloadMenu({
         >
           <Download className="h-3 w-3" />
           Download
+        </button>
+      ) : variant === "ghost" ? (
+        <button
+          type="button"
+          title="Download"
+          aria-label={`Download ${item.title}`}
+          onClick={(e) => { e.stopPropagation(); setOpen(true); }}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+        >
+          <Download className="h-4 w-4" />
         </button>
       ) : (
         <button

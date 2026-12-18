@@ -93,7 +93,7 @@ const navItems: NavItem[] = [
     href: '/database',
     tooltip: {
       title: 'Database',
-      description: 'Every dataset in one place: uploaded files and the layers already on the map server. View them on a map, clip to zones or a drawn area, download in other formats and export the map as PDF.'
+      description: 'Every dataset in one place. View them on a map, clip to zones or a drawn area, download in other formats and export the map as PDF.'
     }
   },
 
@@ -122,11 +122,9 @@ export default function ResponsiveNavbar() {
 
   useEffect(() => setIsClient(true), []);
 
-  // The data uploader (superuser) only has the upload page and the Database viewer.
+  // The data uploader (superuser) accesses Data upload and Database from the right-side UserMenu dropdown.
   const { user } = useAuth();
-  const visibleNavItems = user?.role === 'superuser'
-    ? [{ label: 'Data upload', href: '/admin/datasets' }, ...navItems.filter((i) => i.href === '/database')]
-    : navItems;
+  const visibleNavItems = user?.role === 'superuser' ? [] : navItems;
 
   useEffect(() => {
     const handleClickOutside = () => setOpenDropdown(null);
@@ -296,7 +294,9 @@ export default function ResponsiveNavbar() {
           {/* Desktop Menu */}
           <div className="hidden lg:flex lg:items-center lg:justify-between lg:flex-wrap w-full gap-1">
             {visibleNavItems.map((item, idx) => renderDesktopNavItem(item, idx))}
-            <UserMenu />
+            <div className={visibleNavItems.length === 0 ? 'ml-auto' : ''}>
+              <UserMenu />
+            </div>
           </div>
 
         </div>

@@ -31,7 +31,7 @@ export default function DocumentViewer({ dataset, onClose }: { dataset: Dataset;
           <p className="truncate font-semibold text-slate-900" title={dataset.title}>{dataset.title}</p>
           <p className="truncate text-xs text-slate-500">
             {dataset.original_filename} · {formatBytes(dataset.size_bytes)}
-            {dataset.uploader_name ? ` · uploaded by ${dataset.uploader_name}` : ""} · {new Date(dataset.created_at).toLocaleDateString()}
+            {dataset.uploader_name ? ` · added by ${dataset.uploader_name}` : ""} · {new Date(dataset.created_at).toLocaleDateString()}
           </p>
         </div>
         {dataset.preview ? (

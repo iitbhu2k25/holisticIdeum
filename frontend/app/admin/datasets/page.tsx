@@ -1,15 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import {
-  AlertTriangle, CheckCircle2, ChevronDown, ChevronsDownUp, ChevronsUpDown, CloudUpload, FileUp, Loader2, RefreshCw,
-  RotateCcw, Trash2, XCircle,
+  AlertTriangle, CheckCircle2, ChevronDown, CloudUpload, Database, File as FileIcon, HardDrive, Info, Layers, Loader2,
+  RefreshCw, RotateCcw, Search, SearchX, Trash2, UserRound, X, XCircle,
 } from "lucide-react";
 import { DATASET_CATEGORIES } from "../../shared/config";
 import { getDictionaryCriteriaGroups } from "../../shared/data-dictionary";
 import { Dataset, datasetService, formatBytes } from "../../shared/services/datasetService";
 import { loadDatasets } from "../../shared/components/DatasetCatalog";
 import { useAuth } from "../../shared/auth/useAuth";
+import { CategoryChip, formatDate, KindIcon, StatCard } from "../../database/components/ui";
 
 const MAX_BYTES = 1024 ** 3;
 // any file is accepted; geo formats become map layers, everything else is kept as a document
@@ -23,6 +25,21 @@ type QueueItem = {
   state: "waiting" | "uploading" | "done" | "duplicate" | "error";
   message?: string;
 };
+type StatusFilter = "all" | Dataset["status"];
+type AdminEntry = {
+  id: string;
+  title: string;
+  category: string;
+  categoryLabel: string;
+  criterion: string | null;
+  kind: Dataset["kind"];
+  status: Dataset["status"];
+  sizeBytes: number | null;
+  createdAt: string;
+  filename: string;
+  addedBy: string;
+  dataset?: Dataset;
+};
 
 const FORMAT_HELP = [
   ["Raster", "GeoTIFF (.tif) with a coordinate system"],
@@ -31,11 +48,15 @@ const FORMAT_HELP = [
   ["CSV / Excel", "lat/lon columns → points; otherwise a column with zone names (A, B, …) is joined to the zones; otherwise kept as a table"],
   ["Any other file", "PDF, Word, PowerPoint, images, text … are stored as they are; PDFs and images open in the Database viewer, the rest can be downloaded"],
 ];
+const FORMAT_TAGS = ["GeoTIFF", "Shapefile .zip", "GeoJSON", "GPKG", "KML", "CSV", "Excel", "PDF", "Any document"];
 
-function StatusBadge({ ds }: { ds: Dataset }) {
-  if (ds.status === "ready") return <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700"><CheckCircle2 className="h-3 w-3" />Ready</span>;
-  if (ds.status === "failed") return <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700"><XCircle className="h-3 w-3" />Failed</span>;
-  return <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700"><Loader2 className="h-3 w-3 animate-spin" />Processing</span>;
+const CATEGORY_COLOR = new Map<string, string>(DATASET_CATEGORIES.map((c) => [c.key, c.color]));
+
+function StatusBadge({ status }: { status: Dataset["status"] }) {
+  const base = "inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset";
+  if (status === "ready") return <span className={`${base} bg-emerald-50 text-emerald-700 ring-emerald-200`}><CheckCircle2 className="h-3 w-3" />Ready</span>;
+  if (status === "failed") return <span className={`${base} bg-red-50 text-red-700 ring-red-200`}><XCircle className="h-3 w-3" />Failed</span>;
+  return <span className={`${base} bg-sky-50 text-sky-700 ring-sky-200`}><Loader2 className="h-3 w-3 animate-spin" />Processing</span>;
 }
 
 function datasetNote(ds: Dataset): string {
@@ -52,21 +73,37 @@ function datasetNote(ds: Dataset): string {
   return "";
 }
 
+/** Numbered step heading on the upload form. */
+function Step({ n, title, hint, children }: { n: number; title: string; hint?: string; children: ReactNode }) {
+  return (
+    <section className="relative pl-10">
+      <span className="absolute left-0 top-0 inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white">{n}</span>
+      <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+      {hint ? <p className="text-xs text-slate-500">{hint}</p> : null}
+      <div className="mt-2.5">{children}</div>
+    </section>
+  );
+}
+
+const INPUT = "w-full rounded-lg border bg-white px-3 py-2 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-sky-500 focus:ring-4 focus:ring-sky-500/10";
+
 export default function DatasetAdminPage() {
   const { user } = useAuth();
   const [category, setCategory] = useState<string>(DATASET_CATEGORIES[0].key);
   const [criterion, setCriterion] = useState("");
   const [otherCriterion, setOtherCriterion] = useState("");
   const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
   const [uploaderName, setUploaderName] = useState("");
   const [joinField, setJoinField] = useState("");
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [dragging, setDragging] = useState(false);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [listError, setListError] = useState("");
+  const [listLoading, setListLoading] = useState(true);
   const [filter, setFilter] = useState<string>("all");
-  // category groups start collapsed; this holds the ones opened
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [status, setStatus] = useState<StatusFilter>("all");
+  const [search, setSearch] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const uploading = queue.some((q) => q.state === "uploading");
   const isOther = category === "other";
@@ -86,6 +123,8 @@ export default function DatasetAdminPage() {
       setListError("");
     } catch (err) {
       setListError(err instanceof Error ? err.message : "Could not load datasets");
+    } finally {
+      setListLoading(false);
     }
   }, []);
 
@@ -135,8 +174,9 @@ export default function DatasetAdminPage() {
           {
             category,
             uploaderName: uploaderName.trim(),
+            title: title.trim(),
+            description: description.trim() || undefined,
             criterion: chosenCriterion || undefined,
-            title: waiting.length === 1 && title.trim() ? title.trim() : undefined,
             joinField: joinField.trim() || undefined,
           },
           (p) => patch(item.key, { progress: p }),
@@ -150,6 +190,7 @@ export default function DatasetAdminPage() {
       }
     }
     setTitle("");
+    setDescription("");
     await refresh();
   };
 
@@ -174,296 +215,425 @@ export default function DatasetAdminPage() {
     [datasets],
   );
 
-  const shown = filter === "all" ? datasets : datasets.filter((d) => d.category === filter);
-  // Ganga order, then each Other type A–Z; titles A–Z inside a group
-  const groups = useMemo(() => {
-    const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
-    const map = new Map<string, { name: string; color: string; order: number; items: Dataset[] }>();
-    for (const ds of shown) {
-      const idx = DATASET_CATEGORIES.findIndex((c) => c.key === ds.category);
-      const cat = DATASET_CATEGORIES[idx];
-      const name = ds.category === "other" ? `Base / Common Data · ${ds.criterion || "General"}` : cat?.label ?? ds.category_label;
-      const g = map.get(name) ?? { name, color: cat?.color ?? "#64748b", order: idx < 0 ? DATASET_CATEGORIES.length : idx, items: [] };
-      g.items.push(ds);
-      map.set(name, g);
-    }
-    const out = [...map.values()].sort((a, b) => a.order - b.order || byName(a.name, b.name));
-    for (const g of out) g.items.sort((a, b) => byName(a.title, b.title));
-    return out;
-  }, [shown]);
-  const toggleGroup = (name: string) =>
-    setExpanded((prev) => { const n = new Set(prev); if (n.has(name)) n.delete(name); else n.add(name); return n; });
-  const allCollapsed = groups.every((g) => !expanded.has(g.name));
+  const allEntries = useMemo<AdminEntry[]>(() => {
+    return datasets.map((ds) => ({
+      id: `ds-${ds.id}`,
+      title: ds.title,
+      category: ds.category,
+      categoryLabel: DATASET_CATEGORIES.find((c) => c.key === ds.category)?.label ?? ds.category_label,
+      criterion: ds.criterion,
+      kind: ds.kind,
+      status: ds.status,
+      sizeBytes: ds.size_bytes,
+      createdAt: ds.created_at,
+      filename: ds.original_filename,
+      addedBy: ds.uploader_name || ds.uploaded_by || "—",
+      dataset: ds,
+    }));
+  }, [datasets]);
+
+  const statusCount = (s: Dataset["status"]) => allEntries.filter((d) => d.status === s).length;
+  const totalBytes = allEntries.reduce((n, d) => n + (d.sizeBytes || 0), 0);
+
+  // newest first; search covers title, file, parameter and contributor
+  const shown = useMemo(() => {
+    const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+    return allEntries
+      .filter((d) => (filter === "all" || d.category === filter) && (status === "all" || d.status === status))
+      .filter((d) => {
+        const hay = [d.title, d.filename, d.criterion, d.dataset?.description, d.addedBy, d.categoryLabel].filter(Boolean).join(" ").toLowerCase();
+        return words.every((w) => hay.includes(w));
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.title.localeCompare(b.title));
+  }, [allEntries, filter, status, search]);
 
   const hasCsv = queue.some((q) => q.state === "waiting" && /\.(csv|xlsx)$/i.test(q.file.name));
+  const waitingCount = queue.filter((q) => q.state === "waiting").length;
+  const criterionMissing = (isOther && !criterion) || (criterion === OTHER && !otherCriterion.trim());
+  const titleMissing = !title.trim();
+  const canUpload = !uploading && !!uploaderName.trim() && !criterionMissing && !titleMissing && waitingCount > 0;
+  const blocker = !uploaderName.trim() ? "Enter your name in step 1"
+    : criterionMissing ? "Choose the parameter in step 3"
+    : titleMissing ? "Enter a title in step 4"
+    : !waitingCount ? "Add at least one file" : "";
+  const filtered = filter !== "all" || status !== "all" || !!search.trim();
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-8">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Data upload</h1>
-          <p className="text-sm text-slate-500">
-            Upload data by Ganga category. Once processed it appears in the Holistic and Split modules for every user.
-          </p>
-        </div>
-        <div className="flex items-center gap-2 text-sm">
-          <span className="text-slate-500">{user?.email}</span>
-        </div>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-[380px_1fr]">
-        {/* ── upload form ── */}
-        <section className="h-fit space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <label className="block">
-            <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Uploaded by <span className="text-red-500">*</span>
+    <div className="min-h-[calc(100vh-96px)] bg-slate-50">
+      <header className="relative overflow-hidden border-b border-slate-200 bg-white">
+        <div aria-hidden className="pointer-events-none absolute inset-0 opacity-60 [background-image:linear-gradient(#e2e8f0_1px,transparent_1px),linear-gradient(90deg,#e2e8f0_1px,transparent_1px)] [background-size:28px_28px] [mask-image:linear-gradient(to_bottom,black,transparent)]" />
+        <div className="relative mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-4 px-4 py-6 sm:px-6">
+          <div className="flex items-center gap-4">
+            <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 to-sky-700 text-white shadow-lg shadow-emerald-700/20">
+              <CloudUpload className="h-6 w-6" />
             </span>
-            <input
-              value={uploaderName}
-              onChange={(e) => setUploaderName(e.target.value)}
-              placeholder="Your full name"
-              autoComplete="name"
-              className={`w-full rounded-lg border px-3 py-2 text-sm ${uploaderName.trim() ? "border-slate-300" : "border-amber-400 bg-amber-50/40"}`}
-            />
-            {!uploaderName.trim() ? <span className="mt-1 block text-[11px] text-amber-700">Enter your name before uploading</span> : null}
-          </label>
-
-          <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Classification Pillar (1–7)</p>
-            <div className="grid grid-cols-2 gap-2">
-              {DATASET_CATEGORIES.map((c, idx) => (
-                <button
-                  key={c.key}
-                  type="button"
-                  onClick={() => { setCategory(c.key); setCriterion(""); setOtherCriterion(""); }}
-                  className={`rounded-md border px-2.5 py-2 text-left text-xs font-semibold ${
-                    category === c.key ? "border-transparent text-white" : "border-slate-200 text-slate-700 hover:bg-slate-50"
-                  } ${c.key === "other" ? "col-span-2" : ""}`}
-                  style={category === c.key ? { background: c.color } : undefined}
-                >
-                  {idx + 1}. {c.label}
-                </button>
-              ))}
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wider text-emerald-700">Data management</p>
+              <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Data upload</h1>
+              <p className="mt-0.5 text-sm text-slate-500">Add data by Ganga pillar. Once processed it appears in the Database, Holistic and Split modules for every user.</p>
             </div>
           </div>
-
-          <label className="block">
-            <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Parameter / Data Classification {isOther ? <span className="text-red-500">*</span> : null}
-            </span>
-            <select
-              value={criterion}
-              onChange={(e) => setCriterion(e.target.value)}
-              className={`w-full rounded-lg border px-3 py-2 text-sm ${isOther && !criterion ? "border-amber-400 bg-amber-50/40" : "border-slate-300"}`}
-            >
-              <option value="">{isOther ? "— select base / common layer —" : "— none —"}</option>
-              {criteriaGroups.map((g) => (
-                <optgroup key={g.parent} label={g.parent}>
-                  {g.items.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {item.label}{item.origin === "dss" ? " [SLCR DSS]" : ""}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-              <option value={OTHER}>Other / Custom…</option>
-            </select>
-            {selectedEntry ? (
-              <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                <span className={`rounded px-1.5 py-0.5 font-semibold ${selectedEntry.origin === "dss" ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200" : "bg-slate-100 text-slate-700"}`}>
-                  {selectedEntry.origin === "dss" ? "SLCR DSS Calculated" : "Collected / External"}
-                </span>
-                <span>{selectedEntry.dataType}</span>
-                <span>· {selectedEntry.source}</span>
+          <div className="flex items-center gap-2">
+            {user?.email ? (
+              <span className="hidden items-center gap-2 rounded-full border border-slate-200 bg-white py-1 pl-1 pr-3 text-xs text-slate-600 shadow-sm sm:inline-flex">
+                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-slate-500"><UserRound className="h-3.5 w-3.5" /></span>
+                {user.email}
               </span>
             ) : null}
-            {criterion === OTHER ? (
-              <>
+            <Link href="/database" className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50">
+              <Database className="h-4 w-4" /> Open database
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      <div className="mx-auto max-w-[1600px] space-y-5 px-4 py-6 sm:px-6">
+        {/* Overview: status cards filter the list */}
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+          <StatCard icon={Layers} label="All data" value={listLoading ? "…" : allEntries.length} tone="bg-slate-900 text-white"
+            active={status === "all"} onClick={() => setStatus("all")} />
+          <StatCard icon={CheckCircle2} label="Ready" value={listLoading ? "…" : statusCount("ready")} tone="bg-emerald-100 text-emerald-700"
+            active={status === "ready"} onClick={() => setStatus(status === "ready" ? "all" : "ready")} />
+          <StatCard icon={Loader2} label="Processing" value={listLoading ? "…" : statusCount("processing")} tone="bg-sky-100 text-sky-700"
+            active={status === "processing"} onClick={() => setStatus(status === "processing" ? "all" : "processing")} />
+          <StatCard icon={XCircle} label="Failed" value={listLoading ? "…" : statusCount("failed")} tone="bg-red-100 text-red-700"
+            hint={statusCount("failed") ? "Needs attention" : undefined}
+            active={status === "failed"} onClick={() => setStatus(status === "failed" ? "all" : "failed")} />
+          <StatCard icon={HardDrive} label="Storage used" value={listLoading ? "…" : formatBytes(totalBytes)} hint="All data" tone="bg-amber-100 text-amber-700" />
+        </div>
+
+        <div className="grid items-start gap-5 lg:grid-cols-[420px_1fr]">
+          {/* ── upload form ── */}
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm lg:sticky lg:top-4">
+            <div className="border-b border-slate-100 px-5 py-4">
+              <h2 className="font-semibold text-slate-900">New upload</h2>
+              <p className="text-xs text-slate-500">Four steps: who, pillar, parameter, files.</p>
+            </div>
+            <div className="space-y-6 p-5">
+              <Step n={1} title="Uploaded by" hint="Saved on this computer for next time.">
                 <input
-                  value={otherCriterion}
-                  onChange={(e) => setOtherCriterion(e.target.value)}
-                  placeholder={isOther ? "e.g. Base boundary, Orthoimagery" : "Parameter / criterion name"}
-                  list="other-types"
-                  className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  value={uploaderName}
+                  onChange={(e) => setUploaderName(e.target.value)}
+                  placeholder="Your full name"
+                  autoComplete="name"
+                  aria-label="Uploaded by"
+                  className={`${INPUT} ${uploaderName.trim() ? "border-slate-200" : "border-amber-300 bg-amber-50/50"}`}
                 />
-                <datalist id="other-types">
-                  {otherTypes.map((t) => <option key={t} value={t} />)}
-                </datalist>
-              </>
-            ) : null}
-            {isOther && (!criterion || (criterion === OTHER && !otherCriterion.trim())) ? (
-              <span className="mt-1 block text-[11px] text-amber-700">Select or specify which base/common data layer this is</span>
-            ) : null}
-          </label>
+              </Step>
 
-          <label className="block">
-            <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Title <span className="font-normal normal-case text-slate-400">(optional, single file)</span></span>
-            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Defaults to the file name" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-          </label>
+              <Step n={2} title="Classification pillar">
+                <div className="grid grid-cols-2 gap-2">
+                  {DATASET_CATEGORIES.map((c, idx) => {
+                    const on = category === c.key;
+                    return (
+                      <button
+                        key={c.key}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => { setCategory(c.key); setCriterion(""); setOtherCriterion(""); }}
+                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition ${
+                          on ? "text-slate-900 shadow-sm" : "border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+                        } ${c.key === "other" ? "col-span-2" : ""}`}
+                        style={on ? { borderColor: c.color, background: `${c.color}12`, boxShadow: `0 0 0 3px ${c.color}22` } : undefined}
+                      >
+                        <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-bold text-white" style={{ background: c.color }}>{idx + 1}</span>
+                        <span className="truncate">{c.label}</span>
+                        {on ? <CheckCircle2 className="ml-auto h-3.5 w-3.5 shrink-0" style={{ color: c.color }} /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </Step>
 
-          <div
-            onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}
-            onClick={() => fileInput.current?.click()}
-            className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-8 text-center transition ${
-              dragging ? "border-sky-500 bg-sky-50" : "border-slate-300 hover:border-sky-400 hover:bg-slate-50"
-            }`}
-          >
-            <CloudUpload className="mb-2 h-8 w-8 text-sky-600" />
-            <p className="text-sm font-medium text-slate-700">Drop files here or click to choose</p>
-            <p className="mt-1 text-xs text-slate-500">TIFF · zipped shapefile · GeoJSON · GPKG · KML · CSV · Excel · PDF · any document — up to 1 GB each</p>
-            <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
-          </div>
-
-          {hasCsv ? (
-            <label className="block">
-              <span className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">CSV zone column <span className="font-normal normal-case text-slate-400">(optional)</span></span>
-              <input value={joinField} onChange={(e) => setJoinField(e.target.value)} placeholder="Auto-detected if empty" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            </label>
-          ) : null}
-
-          {queue.length ? (
-            <ul className="space-y-2">
-              {queue.map((q) => (
-                <li key={q.key} className="rounded-lg border border-slate-200 p-2 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex min-w-0 items-center gap-1.5 font-medium text-slate-700">
-                      <FileUp className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                      <span className="truncate">{q.file.name}</span>
-                    </span>
-                    <span className="shrink-0 text-slate-400">{formatBytes(q.file.size)}</span>
-                  </div>
-                  {q.state === "uploading" || q.state === "done" ? (
-                    <div className="mt-1.5 h-1.5 overflow-hidden rounded bg-slate-100">
-                      <div className="h-full bg-sky-600 transition-all" style={{ width: `${Math.round(q.progress * 100)}%` }} />
-                    </div>
-                  ) : null}
-                  {q.state === "duplicate" ? (
-                    <p className="mt-1.5 flex gap-1 rounded bg-amber-50 p-1.5 text-amber-800"><AlertTriangle className="h-3.5 w-3.5 shrink-0" />{q.message}</p>
-                  ) : null}
-                  {q.state === "error" ? <p className="mt-1.5 text-red-600">{q.message}</p> : null}
-                  {q.state === "done" ? <p className="mt-1 text-emerald-700">{q.message}</p> : null}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={startUpload}
-              disabled={uploading || !uploaderName.trim() || !queue.some((q) => q.state === "waiting") || (isOther && (!criterion || (criterion === OTHER && !otherCriterion.trim()))) || (criterion === OTHER && !otherCriterion.trim())}
-              className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-sky-700 py-2.5 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
-            >
-              {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <CloudUpload className="h-4 w-4" />}
-              Upload {queue.filter((q) => q.state === "waiting").length || ""}
-            </button>
-            {queue.length && !uploading ? (
-              <button type="button" onClick={() => setQueue([])} className="rounded-lg border border-slate-300 px-3 text-sm text-slate-600 hover:bg-slate-50">Clear</button>
-            ) : null}
-          </div>
-
-          <details className="text-xs text-slate-500">
-            <summary className="cursor-pointer font-medium text-slate-600">Supported formats</summary>
-            <dl className="mt-2 space-y-1">
-              {FORMAT_HELP.map(([k, v]) => (
-                <div key={k}><dt className="inline font-semibold text-slate-700">{k}: </dt><dd className="inline">{v}</dd></div>
-              ))}
-            </dl>
-          </details>
-        </section>
-
-        {/* ── dataset list ── */}
-        <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-3">
-            {[{ key: "all", label: "All" }, ...DATASET_CATEGORIES].map((c) => {
-              const count = c.key === "all" ? datasets.length : datasets.filter((d) => d.category === c.key).length;
-              return (
-                <button
-                  key={c.key}
-                  type="button"
-                  onClick={() => setFilter(c.key)}
-                  className={`rounded-full px-3 py-1 text-xs font-medium ${filter === c.key ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
+              <Step n={3} title="Parameter / data classification" hint={isOther ? "Required for Base / Common Data." : "Optional."}>
+                <select
+                  value={criterion}
+                  onChange={(e) => setCriterion(e.target.value)}
+                  aria-label="Parameter"
+                  className={`${INPUT} ${isOther && !criterion ? "border-amber-300 bg-amber-50/50" : "border-slate-200"}`}
                 >
-                  {c.label} <span className="opacity-60">{count}</span>
-                </button>
-              );
-            })}
-            <button type="button" onClick={refresh} title="Refresh" className="ml-auto rounded p-1.5 text-slate-500 hover:bg-slate-100">
-              <RefreshCw className="h-4 w-4" />
-            </button>
-          </div>
+                  <option value="">{isOther ? "— select base / common layer —" : "— none —"}</option>
+                  {criteriaGroups.map((g) => (
+                    <optgroup key={g.parent} label={g.parent}>
+                      {g.items.map((item) => (
+                        <option key={item.value} value={item.value}>
+                          {item.label}{item.origin === "dss" ? " [SLCR DSS]" : ""}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                  <option value={OTHER}>Other / Custom…</option>
+                </select>
+                {selectedEntry ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600">
+                    <span className={`rounded-md px-1.5 py-0.5 font-semibold ring-1 ring-inset ${selectedEntry.origin === "dss" ? "bg-rose-50 text-rose-700 ring-rose-200" : "bg-white text-slate-700 ring-slate-200"}`}>
+                      {selectedEntry.origin === "dss" ? "SLCR DSS Calculated" : "Collected / External"}
+                    </span>
+                    <span>{selectedEntry.dataType}</span>
+                    <span className="text-slate-400">·</span>
+                    <span>{selectedEntry.source}</span>
+                  </div>
+                ) : null}
+                {criterion === OTHER ? (
+                  <>
+                    <input
+                      value={otherCriterion}
+                      onChange={(e) => setOtherCriterion(e.target.value)}
+                      placeholder={isOther ? "e.g. Base boundary, Orthoimagery" : "Parameter / criterion name"}
+                      list="other-types"
+                      aria-label="Custom parameter"
+                      className={`${INPUT} mt-2 border-slate-200`}
+                    />
+                    <datalist id="other-types">
+                      {otherTypes.map((t) => <option key={t} value={t} />)}
+                    </datalist>
+                  </>
+                ) : null}
+              </Step>
 
-          {listError ? <p className="p-4 text-sm text-red-600">{listError}</p> : null}
-          {!shown.length && !listError ? <p className="p-8 text-center text-sm text-slate-400">No datasets uploaded yet.</p> : null}
+              <Step n={4} title="Files" hint="Up to 1 GB each. Several files can be uploaded at once.">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.current?.click(); } }}
+                  onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}
+                  onClick={() => fileInput.current?.click()}
+                  className={`group flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-7 text-center outline-none transition focus-visible:ring-4 focus-visible:ring-sky-500/20 ${
+                    dragging ? "scale-[1.01] border-sky-500 bg-sky-50" : "border-slate-200 bg-slate-50/60 hover:border-sky-400 hover:bg-sky-50/40"
+                  }`}
+                >
+                  <span className={`mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl shadow-sm ring-1 ring-slate-200 transition ${dragging ? "bg-sky-600 text-white" : "bg-white text-sky-600 group-hover:-translate-y-0.5"}`}>
+                    <CloudUpload className="h-6 w-6" />
+                  </span>
+                  <p className="text-sm font-medium text-slate-800">
+                    {dragging ? "Drop to add" : <>Drag files here or <span className="text-sky-700 underline underline-offset-2">browse</span></>}
+                  </p>
+                  <div className="mt-3 flex flex-wrap justify-center gap-1">
+                    {FORMAT_TAGS.map((t) => (
+                      <span key={t} className="rounded-md bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-500 ring-1 ring-inset ring-slate-200">{t}</span>
+                    ))}
+                  </div>
+                  <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
+                </div>
 
-          {groups.length ? (
-            <div className="flex justify-end px-4 pt-2">
-              <button type="button" onClick={() => setExpanded(allCollapsed ? new Set(groups.map((g) => g.name)) : new Set())}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-800">
-                {allCollapsed ? <ChevronsUpDown className="h-3.5 w-3.5" /> : <ChevronsDownUp className="h-3.5 w-3.5" />}
-                {allCollapsed ? "Expand all" : "Collapse all"}
+                {queue.length ? (
+                  <ul className="mt-3 space-y-2">
+                    {queue.map((q) => (
+                      <li key={q.key} className={`rounded-lg border p-2.5 text-xs ${
+                        q.state === "error" ? "border-red-200 bg-red-50/40" : q.state === "duplicate" ? "border-amber-200 bg-amber-50/40" : q.state === "done" ? "border-emerald-200 bg-emerald-50/40" : "border-slate-200"
+                      }`}>
+                        <div className="flex items-center gap-2.5">
+                          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
+                            {q.state === "uploading" ? <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
+                              : q.state === "done" ? <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                              : q.state === "error" ? <XCircle className="h-4 w-4 text-red-600" />
+                              : q.state === "duplicate" ? <AlertTriangle className="h-4 w-4 text-amber-600" />
+                              : <FileIcon className="h-4 w-4" />}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium text-slate-800" title={q.file.name}>{q.file.name}</p>
+                            <p className="text-[11px] text-slate-400">
+                              {formatBytes(q.file.size)}
+                              {q.state === "uploading" ? ` · ${Math.round(q.progress * 100)}%` : q.state === "waiting" ? " · Ready to upload" : ""}
+                            </p>
+                          </div>
+                          {q.state === "waiting" ? (
+                            <button type="button" aria-label={`Remove ${q.file.name}`} onClick={() => setQueue((prev) => prev.filter((p) => p.key !== q.key))}
+                              className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X className="h-3.5 w-3.5" /></button>
+                          ) : null}
+                        </div>
+                        {q.state === "uploading" || q.state === "done" ? (
+                          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                            <div className={`h-full rounded-full transition-all ${q.state === "done" ? "bg-emerald-500" : "bg-gradient-to-r from-sky-500 to-indigo-500"}`} style={{ width: `${Math.round(q.progress * 100)}%` }} />
+                          </div>
+                        ) : null}
+                        {q.message ? (
+                          <p className={`mt-1.5 ${q.state === "error" ? "text-red-700" : q.state === "duplicate" ? "text-amber-800" : "text-emerald-700"}`}>{q.message}</p>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+
+                <label className="mt-3 block">
+                  <span className="mb-1 block text-xs font-medium text-slate-600">Title <span className="text-red-600">*</span></span>
+                  <input
+                    required
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Enter dataset / folder title"
+                    aria-label="Title"
+                    className={`${INPUT} ${title.trim() ? "border-slate-200" : "border-amber-300 bg-amber-50/50"}`}
+                  />
+                </label>
+                <label className="mt-3 block">
+                  <span className="mb-1 block text-xs font-medium text-slate-600">Description <span className="font-normal text-slate-400">(optional · saved as .txt)</span></span>
+                  <textarea
+                    rows={3}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Add notes or description about this data"
+                    aria-label="Description"
+                    className={`${INPUT} border-slate-200 resize-y`}
+                  />
+                </label>
+                {hasCsv ? (
+                  <label className="mt-3 block">
+                    <span className="mb-1 block text-xs font-medium text-slate-600">CSV zone column <span className="font-normal text-slate-400">(optional)</span></span>
+                    <input value={joinField} onChange={(e) => setJoinField(e.target.value)} placeholder="Auto-detected if empty" className={`${INPUT} border-slate-200`} />
+                  </label>
+                ) : null}
+              </Step>
+
+              <details className="group rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
+                <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-slate-600">
+                  <Info className="h-3.5 w-3.5" /> How each format is handled
+                  <ChevronDown className="ml-auto h-3.5 w-3.5 transition group-open:rotate-180" />
+                </summary>
+                <dl className="mt-2 space-y-1.5">
+                  {FORMAT_HELP.map(([k, v]) => (
+                    <div key={k}><dt className="inline font-semibold text-slate-700">{k}: </dt><dd className="inline">{v}</dd></div>
+                  ))}
+                </dl>
+              </details>
+            </div>
+
+            <div className="flex items-center gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-4">
+              <button
+                type="button"
+                onClick={startUpload}
+                disabled={!canUpload}
+                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-slate-900 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+              >
+                {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <CloudUpload className="h-4 w-4" />}
+                {uploading ? "Uploading…" : waitingCount > 1 ? `Upload ${waitingCount} files` : "Upload"}
+              </button>
+              {queue.length && !uploading ? (
+                <button type="button" onClick={() => setQueue([])} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-600 hover:bg-slate-50">Clear</button>
+              ) : null}
+            </div>
+            {blocker && !uploading ? <p className="-mt-2 bg-slate-50/70 px-5 pb-3 text-[11px] text-slate-500">{blocker}</p> : null}
+          </section>
+
+          {/* ── dataset list ── */}
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 p-3">
+              <h2 className="mr-auto px-1 font-semibold text-slate-900">All datasets</h2>
+              <label className="flex min-w-[200px] flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 transition focus-within:border-sky-500 focus-within:bg-white focus-within:ring-4 focus-within:ring-sky-500/10 sm:flex-none">
+                <Search className="h-4 w-4 shrink-0 text-slate-400" />
+                <input value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search datasets" placeholder="Search datasets…"
+                  className="w-full bg-transparent text-sm outline-none placeholder:text-slate-400" />
+                {search ? <button type="button" aria-label="Clear search" onClick={() => setSearch("")} className="text-slate-400 hover:text-slate-700"><X className="h-4 w-4" /></button> : null}
+              </label>
+              <select aria-label="Pillar" value={filter} onChange={(e) => setFilter(e.target.value)}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
+                <option value="all">All pillars ({allEntries.length})</option>
+                {DATASET_CATEGORIES.map((c) => (
+                  <option key={c.key} value={c.key}>{c.label} ({allEntries.filter((d) => d.category === c.key).length})</option>
+                ))}
+              </select>
+              <button type="button" onClick={() => void refresh()} title="Refresh" aria-label="Refresh" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100">
+                <RefreshCw className="h-4 w-4" />
               </button>
             </div>
-          ) : null}
 
-          {groups.map((g) => {
-            const open = expanded.has(g.name);
-            const processing = g.items.filter((d) => d.status === "processing").length;
-            const failed = g.items.filter((d) => d.status === "failed").length;
-            return (
-          <section key={g.name} className="border-b border-slate-100 last:border-b-0">
-            <button type="button" onClick={() => toggleGroup(g.name)} aria-expanded={open}
-              className="flex w-full items-center gap-2 px-4 py-2.5 text-left hover:bg-slate-50">
-              <span className="h-4 w-1 shrink-0 rounded-full" style={{ background: g.color }} />
-              <span className="text-sm font-semibold text-slate-800">{g.name}</span>
-              <span className="rounded-full bg-slate-100 px-2 text-[11px] font-semibold text-slate-500">{g.items.length}</span>
-              {processing ? <span className="inline-flex items-center gap-1 text-[11px] text-sky-700"><Loader2 className="h-3 w-3 animate-spin" />{processing} processing</span> : null}
-              {failed ? <span className="text-[11px] font-medium text-red-600">{failed} failed</span> : null}
-              <ChevronDown className={`ml-auto h-4 w-4 text-slate-400 transition-transform ${open ? "" : "-rotate-90"}`} />
-            </button>
-            {open ? (
-          <ul className="divide-y divide-slate-100 border-t border-slate-100">
-            {g.items.map((ds) => (
-              <li key={ds.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
-                <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: DATASET_CATEGORIES.find((c) => c.key === ds.category)?.color }} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="font-medium text-slate-900">{ds.title}</p>
-                    <StatusBadge ds={ds} />
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] uppercase text-slate-500">{ds.kind}</span>
-                  </div>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    {ds.category_label}{ds.criterion ? ` · ${ds.criterion}` : ""} · {ds.original_filename} · {formatBytes(ds.size_bytes)}
-                    {ds.feature_count != null ? ` · ${ds.feature_count.toLocaleString()} ${ds.kind === "table" ? "rows" : "features"}` : ""}
-                  </p>
-                  {datasetNote(ds) ? <p className="mt-0.5 text-xs text-slate-400">{datasetNote(ds)}</p> : null}
-                  {ds.error ? <p className="mt-1 rounded bg-red-50 px-2 py-1 text-xs text-red-700">{ds.error}</p> : null}
-                  <p className="mt-0.5 text-[11px] text-slate-400">
-                    {new Date(ds.created_at).toLocaleString()}
-                    {ds.uploader_name ? <> · uploaded by <span className="font-medium text-slate-600">{ds.uploader_name}</span></> : null}
-                    {ds.uploaded_by ? ` (${ds.uploaded_by})` : ""}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1">
-                  {ds.status === "failed" ? (
-                    <button type="button" onClick={() => retry(ds)} title="Process again" className="rounded p-1.5 text-slate-500 hover:bg-slate-100">
-                      <RotateCcw className="h-4 w-4" />
-                    </button>
-                  ) : null}
-                  <button type="button" onClick={() => remove(ds)} title="Delete" className="rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600">
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
+            {listError ? (
+              <p role="alert" className="m-3 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                <AlertTriangle className="h-4 w-4 shrink-0" />{listError}
+              </p>
+            ) : null}
+
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[13px]">
+                <thead className="bg-slate-50/80 text-xs text-slate-500">
+                  <tr className="border-b border-slate-100">
+                    <th scope="col" className="py-2.5 pl-4 pr-3 font-medium">Dataset</th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-medium md:table-cell">Pillar</th>
+                    <th scope="col" className="px-3 py-2.5 font-medium">Status</th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-medium sm:table-cell">Added</th>
+                    <th scope="col" className="relative py-2.5 pl-3 pr-4"><span className="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {listLoading ? Array.from({ length: 5 }, (_, n) => (
+                    <tr key={n}><td colSpan={5} className="py-3 pl-4 pr-3">
+                      <div className="flex animate-pulse items-center gap-3">
+                        <div className="h-9 w-9 rounded-lg bg-slate-100" />
+                        <div className="flex-1 space-y-1.5"><div className="h-3 w-1/3 rounded bg-slate-100" /><div className="h-2.5 w-1/4 rounded bg-slate-100" /></div>
+                      </div>
+                    </td></tr>
+                  )) : shown.map((entry) => {
+                    const ds = entry.dataset;
+                    return (
+                    <tr key={entry.id} className="align-top transition-colors hover:bg-slate-50/70">
+                      <td className="max-w-[360px] py-3 pl-4 pr-3">
+                        <div className="flex gap-3">
+                          <KindIcon kind={entry.kind} />
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-slate-900" title={entry.title}>{entry.title}</p>
+                            <p className="truncate font-mono text-[11px] text-slate-400" title={entry.filename}>
+                              {entry.filename}
+                              {entry.sizeBytes != null ? ` · ${formatBytes(entry.sizeBytes)}` : ""}
+                              {ds?.feature_count != null ? ` · ${ds.feature_count.toLocaleString()} ${ds.kind === "table" ? "rows" : "features"}` : ""}
+                            </p>
+                            {ds && datasetNote(ds) ? <p className="mt-0.5 text-[11px] text-slate-500">{datasetNote(ds)}</p> : null}
+                            {ds?.error ? <p className="mt-1.5 rounded-md bg-red-50 px-2 py-1 text-[11px] text-red-700 ring-1 ring-inset ring-red-200">{ds.error}</p> : null}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="hidden px-3 py-3 md:table-cell">
+                        <CategoryChip label={entry.categoryLabel} color={CATEGORY_COLOR.get(entry.category) ?? "#64748b"} />
+                        {entry.criterion ? <p className="mt-1 max-w-[220px] truncate text-[11px] text-slate-500" title={entry.criterion}>{entry.criterion}</p> : null}
+                      </td>
+                      <td className="px-3 py-3"><StatusBadge status={entry.status} /></td>
+                      <td className="hidden whitespace-nowrap px-3 py-3 sm:table-cell">
+                        <p className="text-slate-700">{entry.createdAt ? formatDate(entry.createdAt) : "—"}</p>
+                        <p className="text-[11px] text-slate-400" title={ds?.uploaded_by ?? undefined}>{entry.addedBy}</p>
+                      </td>
+                      <td className="py-3 pl-3 pr-4">
+                        {ds ? (
+                          <div className="flex items-center justify-end gap-0.5">
+                            {ds.status === "failed" ? (
+                              <button type="button" onClick={() => retry(ds)} title="Process again" aria-label={`Process ${ds.title} again`}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-sky-700 transition hover:bg-sky-50">
+                                <RotateCcw className="h-4 w-4" />
+                              </button>
+                            ) : null}
+                            <button type="button" onClick={() => remove(ds)} title="Delete" aria-label={`Delete ${ds.title}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-50 hover:text-red-600">
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );})}
+                </tbody>
+              </table>
+            </div>
+
+            {!listLoading && !shown.length && !listError ? (
+              <div className="flex flex-col items-center px-4 py-16 text-center">
+                <span className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
+                  {filtered ? <SearchX className="h-6 w-6" /> : <CloudUpload className="h-6 w-6" />}
+                </span>
+                <p className="font-medium text-slate-800">{filtered ? "No datasets match these filters" : "No datasets yet"}</p>
+                <p className="mt-1 text-sm text-slate-500">{filtered ? "" : "Use the form on the left to add the first one."}</p>
+                {filtered ? (
+                  <button type="button" onClick={() => { setFilter("all"); setStatus("all"); setSearch(""); }} className="mt-2 text-sm font-medium text-sky-700 hover:underline">Clear all filters</button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {shown.length ? (
+              <p className="border-t border-slate-100 px-4 py-2.5 text-xs text-slate-500">
+                {shown.length} of {allEntries.length} datasets
+              </p>
             ) : null}
           </section>
-            );
-          })}
-        </section>
+        </div>
       </div>
     </div>
   );

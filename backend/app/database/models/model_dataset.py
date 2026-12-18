@@ -39,6 +39,7 @@ class Dataset(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(20), index=True, nullable=False)
     criterion: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     kind: Mapped[str] = mapped_column(String(20), nullable=False)
     source_format: Mapped[str] = mapped_column(String(20), nullable=False)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)

@@ -12,7 +12,8 @@ export default function ClientWrapper({ children }: { children: React.ReactNode 
         pathname === '/dss/holistic' ||
         pathname === '/holistic' ||
         pathname?.startsWith('/split') ||
-        pathname?.startsWith('/database');
+        pathname?.startsWith('/database') ||
+        pathname === '/admin/datasets';
 
     if (isHomePage) {
         return <>{children}</>;

@@ -74,7 +74,7 @@ export function fromDataset(ds: Dataset): DbItem {
     criterion: ds.criterion,
     origin: matched?.origin ?? "external",
     dataTypeLabel: matched?.dataType ?? KIND_LABEL[ds.kind],
-    sourceLabel: matched?.source ?? (ds.uploader_name || "Uploaded Dataset"),
+    sourceLabel: matched?.source ?? (ds.uploader_name || "Dataset"),
     remark: matched?.remark ?? "",
     dictionaryEntryId: matched?.id ?? null,
     group: isOther ? `${pillarNumber}. Base / Common Data · ${ds.criterion || "General"}` : `${pillarNumber}. ${pillarLabel}`,
@@ -87,13 +87,18 @@ export function fromDataset(ds: Dataset): DbItem {
   };
 }
 
+const readableName = (name: string) => {
+  const words = name.replace(/_+/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
 export function fromLayer(layer: GeoserverLayer): DbItem {
   const matched = matchDictionaryEntry(null, null, layer.title || layer.name);
   const isDssWs = layer.workspace === "raster_work" || layer.workspace.startsWith("dss_");
   return {
     key: `gs-${layer.layer}`,
     source: "geoserver",
-    title: layer.title === layer.name ? layer.name.replace(/_/g, " ") : layer.title,
+    title: layer.title === layer.name ? readableName(layer.name) : layer.title,
     kind: layer.kind,
     pillarKey: matched?.pillarKey ?? "geoserver",
     pillarNumber: matched?.pillarNumber ?? 99,
@@ -101,13 +106,13 @@ export function fromLayer(layer: GeoserverLayer): DbItem {
     criterion: matched?.cleanName ?? null,
     origin: matched?.origin ?? (isDssWs ? "dss" : "external"),
     dataTypeLabel: matched?.dataType ?? KIND_LABEL[layer.kind],
-    sourceLabel: matched?.source ?? `GeoServer (${layer.workspace})`,
+    sourceLabel: matched?.source ?? layer.group,
     remark: matched?.remark ?? "",
     dictionaryEntryId: matched?.id ?? null,
     group: layer.group,
     groupOrder: 100,
     color: GEOSERVER_COLORS[layer.workspace] ?? "#334155",
-    meta: `${layer.workspace}:${layer.name}`,
+    meta: [layer.original_filename || layer.name, layer.size_bytes != null ? formatBytes(layer.size_bytes) : null].filter(Boolean).join(" · "),
     bbox: layer.bbox,
     formats: layer.download_formats ?? [],
     layer,
@@ -135,3 +140,31 @@ export function groupItems(items: DbItem[]): ItemGroup[] {
   for (const g of groups) g.items.sort((a, b) => byName(a.title, b.title));
   return groups;
 }
+
+/** Category an item is listed under when browsing; unmatched GeoServer layers go by their name prefix (e.g. "arth_irrigation"). */
+export function browseCategory(item: DbItem): DatasetCategory | "geoserver" {
+  if (item.pillarKey !== "geoserver") return item.pillarKey;
+  const prefix = item.layer?.name.split("_")[0].toLowerCase();
+  return DATASET_CATEGORIES.find((c) => c.key === prefix)?.key ?? "geoserver";
+}
+
+export const OTHER_LAYERS_LABEL = "Other map layers";
+
+export function browseCategoryLabel(item: DbItem): string {
+  const key = browseCategory(item);
+  return DATASET_CATEGORIES.find((c) => c.key === key)?.label ?? item.layer?.group ?? OTHER_LAYERS_LABEL;
+}
+
+/** Every word typed must appear somewhere in the item; "_" and "-" count as spaces. */
+export function matchesSearch(item: DbItem, search: string): boolean {
+  const norm = (s: string) => s.toLowerCase().replace(/[_-]+/g, " ");
+  const words = norm(search).split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = norm([
+    item.title, item.meta, item.group, browseCategoryLabel(item), item.criterion, item.sourceLabel, item.remark,
+    KIND_LABEL[item.kind], item.dataset?.original_filename, item.dataset?.description,
+  ].filter(Boolean).join(" "));
+  return words.every((w) => hay.includes(w));
+}
+
+export const sortByTitle = (items: DbItem[]) => [...items].sort((a, b) => byName(a.title, b.title));

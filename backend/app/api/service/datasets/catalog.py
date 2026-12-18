@@ -4,8 +4,12 @@ They are listed from the public WMS / WFS capabilities of each workspace, so the
 shows them next to uploads; viewing uses WMS, and clipping / downloading reads them through
 WFS (vector) or WCS (raster) on the backend.
 """
+import csv
+from datetime import datetime, timezone
+from pathlib import Path
 import time
 import xml.etree.ElementTree as ET
+import zipfile
 
 import geopandas as gpd
 import numpy as np
@@ -17,7 +21,7 @@ from shapely.geometry import mapping
 
 from app.api.exception.exceptions import JsonError
 from app.api.service.holistic.geo_utils import (
-    fetch_coverage_tiff, fetch_vector_layer_geojson, get_geoserver_candidates, reproject_geometries,
+    MEDIA_DIR, fetch_coverage_tiff, fetch_vector_layer_geojson, get_geoserver_candidates, reproject_geometries,
 )
 from app.conf.logging import logger
 
@@ -90,15 +94,88 @@ def _wfs_names(ws: str) -> set[str]:
     }
 
 
+def _media_index() -> dict[tuple[str, str], Path]:
+    """Map (workspace, lowercase layer_name) to the underlying file in backend/media."""
+    index: dict[tuple[str, str], Path] = {}
+    zip_dirs = [
+        MEDIA_DIR / "gwa_data" / "shp_zip",
+        MEDIA_DIR / "shape_file" / "nirmal",
+        MEDIA_DIR / "shape_file" / "jan",
+    ]
+    for d in zip_dirs:
+        if d.exists():
+            for p in d.glob("*.zip"):
+                index.setdefault(("dss_vector", p.stem.lower()), p)
+                try:
+                    with zipfile.ZipFile(p) as zf:
+                        for member in zf.namelist():
+                            if member.lower().endswith(".shp"):
+                                index[("dss_vector", Path(member).stem.lower())] = p
+                except zipfile.BadZipFile:
+                    pass
+
+    tiff_dirs = [
+        MEDIA_DIR / "files" / "aviral" / "Rainfall",
+        MEDIA_DIR / "files" / "aviral" / "Recharge",
+        MEDIA_DIR / "files" / "aviral" / "slope",
+        MEDIA_DIR / "files" / "aviral" / "flow_direction",
+        MEDIA_DIR / "files" / "aviral" / "river_flow",
+        MEDIA_DIR / "files" / "aviral" / "drain_flow",
+        MEDIA_DIR / "files" / "aviral" / "channel",
+        MEDIA_DIR / "files" / "nirmal",
+        MEDIA_DIR / "files" / "arth",
+        MEDIA_DIR / "files" / "gyan",
+        MEDIA_DIR / "files" / "jeevant",
+        MEDIA_DIR / "files" / "jan",
+    ]
+    for d in tiff_dirs:
+        if d.exists():
+            folder = d.name.lower()
+            for p in d.glob("*.tif"):
+                name = p.stem if folder in ("rainfall", "recharge") else f"{folder}_{p.stem}"
+                index[("dss_raster", name.lower())] = p
+
+    stp_csvs = [
+        MEDIA_DIR / "Rajat_data" / "csv_file_stp" / "stp_suitability_visual_raster.csv",
+        MEDIA_DIR / "Rajat_data" / "csv_file_stp" / "stp_priority_visual_raster.csv",
+        MEDIA_DIR / "Rajat_data" / "csv_file_stp" / "gwz_visual.csv",
+        MEDIA_DIR / "Rajat_data" / "csv_file_stp" / "gwpl_visual.csv",
+        MEDIA_DIR / "Rajat_data" / "csv_file_stp" / "mar_suitability_visual_raster.csv",
+    ]
+    for cp in stp_csvs:
+        if not cp.exists():
+            continue
+        with open(cp, newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                ln = (row.get("layer_name") or "").strip().lower()
+                fp = MEDIA_DIR / (row.get("file_path") or "").strip().removeprefix("media/")
+                if ln and fp.exists():
+                    index[("raster_work", ln)] = fp
+    return index
+
+
 def list_layers(force: bool = False) -> list[dict]:
     if not force and _cache["layers"] is not None and time.time() - _cache["at"] < CACHE_SECONDS:
         return _cache["layers"]
+    media_files = _media_index()
     layers = []
     for ws, group in WORKSPACES.items():
         try:
             vectors = _wfs_names(ws)
             for item in _wms_layers(ws):
                 kind = "vector" if item["name"] in vectors else "raster"
+                file_path = media_files.get((ws, item["name"].lower()))
+                size_bytes = None
+                original_filename = None
+                created_at = None
+                if file_path is not None:
+                    try:
+                        st = file_path.stat()
+                        size_bytes = st.st_size
+                        original_filename = file_path.name
+                        created_at = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+                    except OSError:
+                        pass
                 layers.append({
                     "id": f"{ws}:{item['name']}",
                     "source": "geoserver",
@@ -109,6 +186,9 @@ def list_layers(force: bool = False) -> list[dict]:
                     "title": item["title"],
                     "kind": kind,
                     "bbox": item["bbox"],
+                    "size_bytes": size_bytes,
+                    "original_filename": original_filename,
+                    "created_at": created_at,
                 })
         except ET.ParseError as exc:
             logger.warning("GeoServer capabilities for %s could not be read: %s", ws, exc)

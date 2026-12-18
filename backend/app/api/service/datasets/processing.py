@@ -56,7 +56,8 @@ def _raster_stats(path: Path) -> dict:
 
 def process_raster(ds: Dataset, workdir: Path) -> None:
     src_path = Path(ds.source_path)
-    cog_path = workdir / "data.tif"
+    cog_path = workdir / f"{src_path.stem or 'data'}.tif"
+    tmp_cog = workdir / f".cog_{ds.id}.tif"
     with rasterio.open(src_path) as src:
         if src.crs is None:
             raise ValueError("Raster has no coordinate reference system; re-export it with a CRS")
@@ -71,10 +72,16 @@ def process_raster(ds: Dataset, workdir: Path) -> None:
         bbox = list(transform_bounds(src.crs, "EPSG:4326", *src.bounds, densify_pts=21))
 
     # COG = internal tiles + overviews, so GeoServer and clips read only the blocks they need.
-    rio_copy(
-        str(src_path), str(cog_path), driver="COG",
-        compress="DEFLATE", BIGTIFF="IF_SAFER", NUM_THREADS="ALL_CPUS", OVERVIEW_RESAMPLING="AVERAGE",
-    )
+    try:
+        rio_copy(
+            str(src_path), str(tmp_cog), driver="COG",
+            compress="DEFLATE", BIGTIFF="IF_SAFER", NUM_THREADS="ALL_CPUS", OVERVIEW_RESAMPLING="AVERAGE",
+        )
+        if src_path != cog_path:
+            src_path.unlink(missing_ok=True)
+        tmp_cog.replace(cog_path)
+    finally:
+        tmp_cog.unlink(missing_ok=True)
     stats = _raster_stats(cog_path)
     info["stats"] = stats
 
@@ -83,10 +90,7 @@ def process_raster(ds: Dataset, workdir: Path) -> None:
     ds.bbox = bbox
     ds.info = info
     ds.geoserver_layer = geoserver_publish.publish_raster(cog_path, f"ds_{ds.id}", stats if info["bands"] == 1 else None)
-    # The COG carries the same pixels; drop the original so a 1 GB upload isn't stored twice.
-    if src_path != cog_path:
-        src_path.unlink(missing_ok=True)
-        ds.source_path = str(cog_path)
+    ds.source_path = str(cog_path)
 
 
 # ---------------- vector ----------------

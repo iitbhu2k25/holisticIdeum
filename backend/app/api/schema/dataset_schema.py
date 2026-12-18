@@ -19,4 +19,5 @@ class DatasetPatch(BaseModel):
     title: Optional[str] = None
     category: Optional[str] = None
     criterion: Optional[str] = None
+    description: Optional[str] = None
     uploader_name: Optional[str] = None

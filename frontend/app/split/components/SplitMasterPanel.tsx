@@ -57,10 +57,6 @@ type SplitMasterPanelProps = {
   /** none = whole study area, zones = selected zones (∩ drawing), polygon = drawing only */
   clipMode?: "none" | "zones" | "polygon";
   onClipModeChange?: (mode: "none" | "zones" | "polygon") => void;
-  /** Datasets uploaded for the active module's category, listed with the criteria. */
-  uploadedDatasets?: { id: number; title: string }[];
-  visibleDatasetIds?: number[];
-  onToggleDataset?: (id: number) => void;
 };
 
 const basemapOptions: { key: BasemapType; label: string; icon: string }[] = [
@@ -122,9 +118,6 @@ export default function SplitMasterPanel({
   hasDrawnArea = false,
   clipMode = "zones",
   onClipModeChange,
-  uploadedDatasets = [],
-  visibleDatasetIds = [],
-  onToggleDataset,
 }: SplitMasterPanelProps) {
   const [showScreensDropdown, setShowScreensDropdown] = useState(false);
   const [showViewerSize, setShowViewerSize] = useState(false);
@@ -442,24 +435,6 @@ export default function SplitMasterPanel({
     };
   }, []);
 
-  // uploaded datasets appear under every module's criteria; ticking one shows it clipped to the area
-  const uploadedCriteria = uploadedDatasets.length ? (
-    <div style={{ marginTop: 3, paddingTop: 3, borderTop: "1px solid rgba(251,191,36,0.25)", display: "flex", flexDirection: "column", gap: 2 }}>
-      <span style={{ fontSize: 8, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "#fbbf24aa" }}>Uploaded data</span>
-      {uploadedDatasets.map((ds) => (
-        <label key={ds.id} style={{ display: "flex", alignItems: "flex-start", gap: 6, cursor: "pointer" }}>
-          <input
-            type="checkbox"
-            checked={visibleDatasetIds.includes(ds.id)}
-            onChange={() => onToggleDataset?.(ds.id)}
-            style={{ accentColor: "#fbbf24", width: 10, height: 10, flexShrink: 0, marginTop: 1 }}
-          />
-          <span style={{ fontSize: 9, color: "#fde68a", lineHeight: 1.3 }}>{ds.title}</span>
-        </label>
-      ))}
-    </div>
-  ) : null;
-
   return (
     <div
       ref={panelRef}
@@ -680,7 +655,6 @@ export default function SplitMasterPanel({
                         <span style={{ fontSize: 9, color: "#cbd5e1", lineHeight: 1.3 }}>{criterion}</span>
                       </label>
                     ))}
-                    {uploadedCriteria}
                     {combinedMeta && (
                       <label style={{ display: "flex", alignItems: "flex-start", gap: 6, cursor: "pointer", marginTop: 3, paddingTop: 3, borderTop: "1px solid rgba(96,165,250,0.2)" }}>
                         <input
@@ -734,7 +708,6 @@ export default function SplitMasterPanel({
                         <span style={{ fontSize: 9, color: "#cbd5e1", lineHeight: 1.3 }}>{criterion}</span>
                       </label>
                     ))}
-                    {uploadedCriteria}
                     {nirmalCombinedMeta && (
                       <label style={{ display: "flex", alignItems: "flex-start", gap: 6, cursor: "pointer", marginTop: 3, paddingTop: 3, borderTop: "1px solid rgba(167,139,250,0.2)" }}>
                         <input
@@ -788,7 +761,6 @@ export default function SplitMasterPanel({
                         <span style={{ fontSize: 9, color: "#cbd5e1", lineHeight: 1.3 }}>{criterion}</span>
                       </label>
                     ))}
-                    {uploadedCriteria}
                     {janCombinedMeta && (
                       <label style={{ display: "flex", alignItems: "flex-start", gap: 6, cursor: "pointer", marginTop: 3, paddingTop: 3, borderTop: "1px solid rgba(52,211,153,0.2)" }}>
                         <input
@@ -842,7 +814,6 @@ export default function SplitMasterPanel({
                         <span style={{ fontSize: 9, color: "#cbd5e1", lineHeight: 1.3 }}>{criterion}</span>
                       </label>
                     ))}
-                    {uploadedCriteria}
                     {arthCombinedMeta && (
                       <label style={{ display: "flex", alignItems: "flex-start", gap: 6, cursor: "pointer", marginTop: 3, paddingTop: 3, borderTop: "1px solid rgba(251,146,60,0.2)" }}>
                         <input
@@ -896,7 +867,6 @@ export default function SplitMasterPanel({
                         <span style={{ fontSize: 9, color: "#cbd5e1", lineHeight: 1.3 }}>{criterion}</span>
                       </label>
                     ))}
-                    {uploadedCriteria}
                     {gyanCombinedMeta && (
                       <label style={{ display: "flex", alignItems: "flex-start", gap: 6, cursor: "pointer", marginTop: 3, paddingTop: 3, borderTop: "1px solid rgba(34,211,238,0.2)" }}>
                         <input
@@ -950,7 +920,6 @@ export default function SplitMasterPanel({
                         <span style={{ fontSize: 9, color: "#cbd5e1", lineHeight: 1.3 }}>{criterion}</span>
                       </label>
                     ))}
-                    {uploadedCriteria}
                     {jeevantCombinedMeta && (
                       <label style={{ display: "flex", alignItems: "flex-start", gap: 6, cursor: "pointer", marginTop: 3, paddingTop: 3, borderTop: "1px solid rgba(74,222,128,0.2)" }}>
                         <input

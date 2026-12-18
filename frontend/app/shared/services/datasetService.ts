@@ -11,6 +11,7 @@ export type Dataset = {
   category: DatasetCategory;
   category_label: string;
   criterion: string | null;
+  description?: string | null;
   kind: DatasetKind;
   source_format: string;
   original_filename: string;
@@ -43,6 +44,9 @@ export type GeoserverLayer = {
   title: string;
   kind: "raster" | "vector";
   bbox: [number, number, number, number] | null;
+  size_bytes?: number | null;
+  original_filename?: string | null;
+  created_at?: string | null;
   download_formats: DownloadFormat[];
 };
 
@@ -103,15 +107,16 @@ export const datasetService = {
 
   upload: (
     file: File,
-    meta: { category: string; uploaderName: string; criterion?: string; title?: string; joinField?: string },
+    meta: { category: string; uploaderName: string; title: string; description?: string; criterion?: string; joinField?: string },
     onProgress: (fraction: number) => void,
   ) => {
     const form = new FormData();
     form.append("file", file);
     form.append("category", meta.category);
     form.append("uploader_name", meta.uploaderName);
+    form.append("title", meta.title);
+    if (meta.description) form.append("description", meta.description);
     if (meta.criterion) form.append("criterion", meta.criterion);
-    if (meta.title) form.append("title", meta.title);
     if (meta.joinField) form.append("join_field", meta.joinField);
     return apiUpload("/api/datasets/upload", form, onProgress);
   },

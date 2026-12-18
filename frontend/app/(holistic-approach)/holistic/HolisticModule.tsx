@@ -12,6 +12,7 @@ import { useLocationSelection } from "../../shared/hooks/useLocationSelection";
 import SessionHistory from "../../shared/components/SessionHistory";
 import DatasetCatalog, { ClipEntry, useDatasets } from "../../shared/components/DatasetCatalog";
 import MapLayersPanel from "../../shared/components/MapLayersPanel";
+import { categoryColor } from "../../shared/map/styles";
 import UserMenu from "../../components/UserMenu";
 import { categoryForStage, BACKEND_URL } from "../../shared/config";
 import { savePhaseRaster } from "../../shared/phaseRasterClient";
@@ -866,8 +867,8 @@ export default function HolisticModule({ hideLeftPanel = false }: HolisticModule
                     <MapLayersPanel
                       baseLayers={baseLayers}
                       onBaseLayersChange={setBaseLayers}
-                      visibleDatasets={visibleDatasets}
-                      onToggleDataset={toggleDataset}
+                      visibleData={visibleDatasets.map((d) => ({ key: String(d.id), title: d.title, color: categoryColor(d.category) }))}
+                      onHideData={(key) => { const ds = visibleDatasets.find((d) => String(d.id) === key); if (ds) toggleDataset(ds); }}
                       clips={clips}
                       onRemoveClip={(id) => setClips((c) => c.filter((x) => x.id !== id))}
                     />

@@ -256,7 +256,7 @@ export default function ClassificationDirectory({
                 onChange={(e) => setOnlyAvailable(e.target.checked)}
                 className="accent-sky-700"
               />
-              Uploaded / Live only
+              Available only
             </label>
 
             {/* Search */}
@@ -424,7 +424,7 @@ export default function ClassificationDirectory({
                                   ))}
                                 </div>
                               ) : (
-                                <span className="text-[11px] text-slate-400">Cataloged (no file uploaded)</span>
+                                <span className="text-[11px] text-slate-400">Cataloged (no file)</span>
                               )}
                             </td>
                           </tr>
@@ -441,10 +441,10 @@ export default function ClassificationDirectory({
                           <td className="px-3 py-2 text-slate-700">{dsItem.sourceLabel}</td>
                           <td className="px-3 py-2">
                             <span className="inline-block rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
-                              Uploaded
+                              Dataset
                             </span>
                           </td>
-                          <td className="px-3 py-2 text-slate-600">Additional uploaded dataset under {pillar.title}</td>
+                          <td className="px-3 py-2 text-slate-600">Additional dataset under {pillar.title}</td>
                           <td className="px-3 py-2">
                             <div className="flex flex-wrap items-center justify-between gap-1.5 rounded border border-slate-200 bg-white px-2 py-1">
                               <span className="max-w-[150px] truncate font-medium text-slate-800" title={dsItem.title}>

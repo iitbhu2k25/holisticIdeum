@@ -29,6 +29,7 @@ services:
       - ./backend/.env
     volumes:
       - ./backend:/home/app:z
+      - nas_datasets:/home/app/media/datasets
     command: >
       /bin/sh -c "
         uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app
@@ -74,6 +75,7 @@ services:
       - geoserver_data:/opt/geoserver/data_dir
       # the one shared media folder
       - ./backend/media:/opt/geoserver/medias
+      - nas_datasets:/opt/geoserver/medias/datasets
     environment:
       ENABLE_CORS: "true"
       CORS_ENABLED: "true"
@@ -107,3 +109,9 @@ volumes:
   postgres_data:
   geoserver_data:
   redis_data:
+  nas_datasets:
+    driver: local
+    driver_opts:
+      type: cifs
+      o: "username=${NAS_USER:?set NAS_USER in .env},password=${NAS_PASSWORD:?set NAS_PASSWORD in .env},uid=1000,gid=1000,file_mode=0775,dir_mode=0775"
+      device: "${NAS_SHARE:-//iit_bhu.local/iit_bhu_dss_nas/Slcr Database}"

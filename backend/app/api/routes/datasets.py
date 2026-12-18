@@ -59,12 +59,13 @@ def upload_dataset(
     category: str = Form(...),
     criterion: Optional[str] = Form(None),
     title: Optional[str] = Form(None),
+    description: Optional[str] = Form(None),
     join_field: Optional[str] = Form(None),
     uploader_name: Optional[str] = Form(None),
 ):
     """Accepts any file up to 1 GB; it is streamed to disk, checked for duplicates, then processed in the background.
     Geo formats become map layers; other files (PDF, Word, images, ...) are kept for preview / download."""
-    ds = Dataset_service.upload(db, user, file, category, criterion, title, join_field, uploader_name)
+    ds = Dataset_service.upload(db, user, file, category, criterion, title, join_field, uploader_name, description)
     background.add_task(Dataset_service.process, ds.id)
     return dataset_out(ds)
 

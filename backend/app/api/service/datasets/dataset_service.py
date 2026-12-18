@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import re
 import shutil
 import uuid
 from typing import Sequence
@@ -53,6 +54,30 @@ INLINE_TYPES = {
 MAX_VIEW_FEATURES = 5000
 MAX_CLIP_FEATURES = 50000
 MAX_CLIP_PIXELS = 40_000_000  # beyond this the clip is read from a coarser overview
+_UNSAFE_FS_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+KIND_FOLDER = {
+    KIND_RASTER: "Raster",
+    KIND_VECTOR: "Vector",
+    KIND_TABLE: "Table",
+    KIND_FILE: "Document",
+}
+
+
+def _safe_fs_name(raw: str, fallback: str) -> str:
+    """Make a title or filename safe for both Linux and SMB/NAS folders/files."""
+    normalized = (raw or "").strip().replace(" / ", " - ")
+    cleaned = _UNSAFE_FS_CHARS.sub("_", normalized).strip(" .")
+    if not cleaned or cleaned in (".", ".."):
+        return fallback
+    return cleaned[:150]
+
+
+def _write_description_file(workdir: Path, description: str | None) -> None:
+    desc_path = workdir / "description.txt"
+    if description:
+        desc_path.write_text(description + "\n", encoding="utf-8")
+    else:
+        desc_path.unlink(missing_ok=True)
 
 
 def _datasets_dir() -> Path:
@@ -68,6 +93,7 @@ def dataset_out(ds: Dataset) -> dict:
         "category": ds.category,
         "category_label": CATEGORIES.get(ds.category, ds.category),
         "criterion": ds.criterion,
+        "description": ds.description,
         "kind": ds.kind,
         "source_format": ds.source_format,
         "original_filename": ds.original_filename,
@@ -146,7 +172,8 @@ class Dataset_service:
         return [{"key": k, "label": v} for k, v in CATEGORIES.items()]
 
     def upload(db: Session, user: User, file: UploadFile, category: str, criterion: str | None,
-               title: str | None, join_field: str | None, uploader_name: str | None = None) -> Dataset:
+               title: str | None, join_field: str | None, uploader_name: str | None = None,
+               description: str | None = None) -> Dataset:
         if category not in CATEGORIES:
             raise JsonError(400, detail=f"Unknown category '{category}'", categories=list(CATEGORIES))
         # "Other" has no fixed criteria, so the uploader names the kind of data (stored as the criterion)
@@ -155,6 +182,10 @@ class Dataset_service:
         uploader_name = (uploader_name or "").strip()[:255]
         if not uploader_name:
             raise JsonError(400, detail="Enter the name of the person uploading the data")
+        clean_title = (title or "").strip()[:255]
+        if not clean_title:
+            raise JsonError(400, detail="Enter a title for the dataset")
+        clean_description = (description or "").strip() or None
         filename = Path(file.filename or "upload").name
         ext = Path(filename).suffix.lower()
         # geo formats are converted for the maps; anything else (pdf, docx, images, ...) is kept as a file
@@ -193,9 +224,10 @@ class Dataset_service:
             ds = Dataset(
                 uploaded_by=user.id,
                 uploader_name=uploader_name,
-                title=(title or Path(filename).stem).strip()[:255],
+                title=clean_title,
                 category=category,
                 criterion=(criterion or "").strip()[:255] or None,
+                description=clean_description,
                 kind=kind,
                 source_format=source_format,
                 original_filename=filename[:255],
@@ -212,10 +244,17 @@ class Dataset_service:
                 db.rollback()
                 raise JsonError(409, detail="Duplicate data: this file is being uploaded by someone else right now.")
 
-            workdir = _datasets_dir() / category / str(ds.id)
+            pillar_folder = _safe_fs_name(CATEGORIES.get(category, category), category)
+            type_folder = _safe_fs_name(ds.criterion or KIND_FOLDER.get(kind, "Other"), "Other")
+            folder_name = _safe_fs_name(ds.title, str(ds.id))
+            workdir = _datasets_dir() / pillar_folder / type_folder / folder_name
+            if workdir.exists():
+                workdir = _datasets_dir() / pillar_folder / type_folder / f"{folder_name}_{ds.id}"
             workdir.mkdir(parents=True, exist_ok=True)
-            final = workdir / f"source{ext if ext and len(ext) <= 10 else ''}"
+            safe_filename = _safe_fs_name(filename, f"file_{ds.id}{ext if ext and len(ext) <= 10 else ''}")
+            final = workdir / safe_filename
             shutil.move(str(tmp), final)
+            _write_description_file(workdir, clean_description)
             ds.source_path = str(final)
             db.commit()
             db.refresh(ds)
@@ -250,10 +289,14 @@ class Dataset_service:
             raise JsonError(404, detail="Dataset not found")
         if "category" in data and data["category"] not in CATEGORIES:
             raise JsonError(400, detail=f"Unknown category '{data['category']}'")
-        for key in ("title", "category", "criterion", "uploader_name"):
+        for key in ("title", "category", "criterion", "uploader_name", "description"):
             if key in data and data[key] is not None:
-                value = str(data[key]).strip()[:255]
-                setattr(ds, key, (value or None) if key in ("criterion", "uploader_name") else value)
+                value = str(data[key]).strip()
+                if key != "description":
+                    value = value[:255]
+                setattr(ds, key, (value or None) if key in ("criterion", "uploader_name", "description") else value)
+        if "description" in data and ds.source_path:
+            _write_description_file(Path(ds.source_path).parent, ds.description)
         db.commit()
         return dataset_out(ds)
 
@@ -287,6 +330,7 @@ class Dataset_service:
         from sqlalchemy import text
         try:
             db.execute(text("ALTER TABLE datasets ADD COLUMN IF NOT EXISTS uploader_name VARCHAR(255)"))
+            db.execute(text("ALTER TABLE datasets ADD COLUMN IF NOT EXISTS description TEXT"))
             db.commit()
         except ProgrammingError:
             db.rollback()

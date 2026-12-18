@@ -56,6 +56,7 @@ app.add_middleware(
         "http://localhost:3000",
         "http://172.168.32.60:3000",
         "https://holistic-ideum.vercel.app",
+        "https://holistic.slcrdss.in",
         Settings().DOMAIN,
     ],
     allow_origin_regex=r"^https://(.*\.trycloudflare\.com|.*\.vercel\.app)$",

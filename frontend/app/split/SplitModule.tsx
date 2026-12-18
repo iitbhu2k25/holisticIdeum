@@ -9,16 +9,19 @@ import SplitMasterPanel from "./components/SplitMasterPanel";
 import SplitViewerWindow from "./components/SplitViewerWindow";
 import type { STPWmsLayer } from "./components/STPSuitabilityPanel";
 import SplitMasterToolbar, { SaveState } from "./components/SplitMasterToolbar";
-import { useDatasets } from "../shared/components/DatasetCatalog";
+import DatabaseSearch from "./components/DatabaseSearch";
+import { useDatabaseItems } from "../database/useDatabaseItems";
+import type { DbItem } from "../database/items";
+import type { ViewStatus } from "../shared/map/DatasetLayer";
 import MapLayersPanel from "../shared/components/MapLayersPanel";
 import { apiFetch, getUser } from "../shared/auth/authClient";
 import { useLoginPrompt } from "../shared/auth/LoginDialog";
-import type { Dataset } from "../shared/services/datasetService";
 import type { DrawMode, DrawnShape } from "../shared/map/DrawLayer";
 import type { MapControls } from "../shared/map/MapShell";
 import { withDrawnArea } from "../shared/drawnArea";
-import { DATASET_CATEGORIES, BACKEND_URL } from "../shared/config";
+import { BACKEND_URL } from "../shared/config";
 
+const ItemLayer = dynamic(() => import("../database/components/MapLayers").then((m) => m.ItemLayer), { ssr: false });
 const AdminMap = dynamic(
   () => import("../shared/map/AdminMap"),
   { ssr: false },
@@ -62,7 +65,10 @@ export type SplitSession = {
   jeevantCriteria?: string[];
   masterCollapsed?: boolean;
   drawnPolygon?: DrawnShape | null;
+  /** sessions saved before the database search existed */
   visibleDatasetIds?: number[];
+  /** keys of database items shown on the main map */
+  visibleDataKeys?: string[];
   clipMode?: ClipMode;
 };
 
@@ -95,15 +101,23 @@ export default function SplitModule() {
 
   const [layerState, setLayerState] = useState({ basin: true, rivers: true, area: true });
 
-  // Uploaded data and the user's own clip area
-  const { datasets } = useDatasets();
-  const [visibleDatasetIds, setVisibleDatasetIds] = useState<number[]>([]);
+  // Database search (uploads + GeoServer layers) and the user's own clip area
+  const [databaseOpen, setDatabaseOpen] = useState(false);
+  const [visibleDataKeys, setVisibleDataKeys] = useState<string[]>([]);
+  const [dataStatuses, setDataStatuses] = useState<Record<string, ViewStatus>>({});
+  const database = useDatabaseItems(databaseOpen || visibleDataKeys.length > 0);
   const [drawnShape, setDrawnShape] = useState<DrawnShape | null>(null);
   const [drawMode, setDrawMode] = useState<DrawMode>(null);
   const [mapControls, setMapControls] = useState<MapControls | null>(null);
-  const visibleDatasets = useMemo(() => datasets.filter((d) => visibleDatasetIds.includes(d.id)), [datasets, visibleDatasetIds]);
-  const toggleDataset = useCallback((ds: Dataset) => {
-    setVisibleDatasetIds((ids) => (ids.includes(ds.id) ? ids.filter((i) => i !== ds.id) : [...ids, ds.id]));
+  const visibleData = useMemo(() => {
+    const byKey = new Map(database.items.map((i) => [i.key, i]));
+    return visibleDataKeys.map((k) => byKey.get(k)).filter(Boolean) as DbItem[];
+  }, [database.items, visibleDataKeys]);
+  const toggleData = useCallback((key: string) => {
+    setVisibleDataKeys((keys) => (keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key]));
+  }, []);
+  const setDataStatus = useCallback((key: string, status: ViewStatus) => {
+    setDataStatuses((prev) => (JSON.stringify(prev[key]) === JSON.stringify(status) ? prev : { ...prev, [key]: status }));
   }, []);
 
   // Saving: automatic for signed-in users, a sign-in prompt otherwise
@@ -334,7 +348,7 @@ export default function SplitModule() {
   function hasActivity(s: SplitSession) {
     return (
       s.marks.length > 0 || s.stickyNotes.length > 0 || s.zones.length > 0 || s.criteria.length > 0 ||
-      !!s.drawnPolygon || (s.visibleDatasetIds?.length ?? 0) > 0
+      !!s.drawnPolygon || (s.visibleDataKeys?.length ?? 0) > 0
     );
   }
 
@@ -444,9 +458,9 @@ export default function SplitModule() {
 
   useEffect(() => {
     if (!mountedRef.current) return;
-    sessionRef.current = { ...sessionRef.current, drawnPolygon: drawnShape, visibleDatasetIds, clipMode, lastActivityAt: Date.now() };
+    sessionRef.current = { ...sessionRef.current, drawnPolygon: drawnShape, visibleDataKeys, visibleDatasetIds: undefined, clipMode, lastActivityAt: Date.now() };
     persistIfActive(sessionRef.current);
-  }, [drawnShape, visibleDatasetIds, clipMode]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [drawnShape, visibleDataKeys, clipMode]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   function addMark(mark: SplitMark) {
     const s = sessionRef.current;
@@ -518,7 +532,8 @@ export default function SplitModule() {
     if (s.masterCollapsed !== undefined) setMasterCollapsed(s.masterCollapsed);
     if (s.drawnPolygon) setDrawnShape(s.drawnPolygon);
     if (s.clipMode) setClipMode(s.clipMode);
-    if (s.visibleDatasetIds?.length) setVisibleDatasetIds(s.visibleDatasetIds);
+    const dataKeys = s.visibleDataKeys ?? s.visibleDatasetIds?.map((id) => `ds-${id}`);
+    if (dataKeys?.length) setVisibleDataKeys(dataKeys);
     // Restore per-module criteria
     if (s.activeCriteria?.length) setAviralCriteria(s.activeCriteria);
     if (s.nirmalCriteria?.length) setNirmalCriteria(s.nirmalCriteria);
@@ -599,12 +614,6 @@ export default function SplitModule() {
     activeModule === "Jeevant Ganga" ? setJeevantCombinedTiff :
     setCombinedTiff;
 
-  const activeDataCategory = DATASET_CATEGORIES.find((c) => c.label === activeModule);
-  const moduleDatasets = useMemo(
-    () => (activeDataCategory ? datasets.filter((d) => d.status === "ready" && (d.kind === "raster" || d.kind === "vector") && d.category === activeDataCategory.key) : []),
-    [datasets, activeDataCategory],
-  );
-
   // Dynamic offset: each top viewer is effectiveW*scale px wide; half + gap keeps them from overlapping
   const topBaseW = aviralCriteria.length > 0 ? Math.round(420 * 1.2) : 420;
   const topPairOffset = Math.round((topBaseW * viewerScale) / 2) + 20;
@@ -670,14 +679,16 @@ export default function SplitModule() {
           onBasemapChange={setBasemap}
           drawnShape={drawnShape}
           onDrawnShapeChange={handleDrawnShapeChange}
-          datasets={visibleDatasets}
-          datasetClipZones={datasetClipZones}
           // controls live in the master panel toolbar, not on the map
           tools={["zoom", "coords", "scale"]}
           drawMode={drawMode}
           onDrawModeChange={setDrawMode}
           onControls={setMapControls}
-        />
+        >
+          {visibleData.map((item) => (
+            <ItemLayer key={item.key} item={item} clipZones={datasetClipZones} onStatus={(s) => setDataStatus(item.key, s)} />
+          ))}
+        </AdminMap>
       </div>
 
       {viewerWindows.map((viewer) => (
@@ -787,7 +798,6 @@ export default function SplitModule() {
           if (mod !== "Arth Ganga") setArthCriteria([]);
           if (mod !== "Gyan Ganga") setGyanCriteria([]);
           if (mod !== "Jeevant Ganga") setJeevantCriteria([]);
-          setVisibleDatasetIds([]);
           setActiveModule(mod);
           setActiveCombinedMeta(null);
           // Clicking a module opens only Screen 5 (bottom / main screen)
@@ -798,10 +808,7 @@ export default function SplitModule() {
         hasDrawnArea={!!drawnShape}
         clipMode={clipMode}
         onClipModeChange={setClipMode}
-        uploadedDatasets={moduleDatasets}
-        visibleDatasetIds={visibleDatasetIds}
-        onToggleDataset={(id) => setVisibleDatasetIds((ids) => (ids.includes(id) ? ids.filter((i) => i !== id) : [...ids, id]))}
-        toolbar={
+        toolbar={<>
           <SplitMasterToolbar
             saveState={saveState}
             savedAt={savedAt}
@@ -811,8 +818,9 @@ export default function SplitModule() {
               <MapLayersPanel
                 baseLayers={layerState}
                 onBaseLayersChange={setLayerState}
-                visibleDatasets={visibleDatasets}
-                onToggleDataset={toggleDataset}
+                visibleData={visibleData}
+                onHideData={toggleData}
+                emptyHint="Add data with the Database button."
               />
             }
             drawMode={drawMode}
@@ -821,7 +829,20 @@ export default function SplitModule() {
             onClearDrawing={() => setDrawnShape(null)}
             controls={mapControls}
           />
-        }
+          <DatabaseSearch
+            open={databaseOpen}
+            onOpenChange={setDatabaseOpen}
+            items={database.items}
+            loading={database.loading}
+            error={[database.uploadError, database.layerError].filter(Boolean).join(" · ")}
+            visibleKeys={visibleDataKeys}
+            onToggle={toggleData}
+            onClear={() => setVisibleDataKeys([])}
+            onZoomTo={(bbox) => mapControls?.fitBounds(bbox)}
+            statuses={dataStatuses}
+            clipLabel={!datasetClipZones.length ? "Shown in full" : clipMode === "polygon" ? "Clipped to the drawn area" : "Clipped to the chosen area"}
+          />
+        </>}
       />
       {loginDialog}
     </div>

@@ -26,6 +26,8 @@ const BASEMAPS: { key: BasemapType; label: string }[] = [
 /** Imperative map actions for hosts that render their own controls (e.g. the Split master panel). */
 export type MapControls = {
   fitHome: () => void;
+  /** [west, south, east, north] */
+  fitBounds: (bbox: [number, number, number, number]) => void;
   toggleFullscreen: () => void;
   zoomIn: () => void;
   zoomOut: () => void;
@@ -198,7 +200,8 @@ export default function MapShell({
 
   useEffect(() => {
     if (!map || !onControls) return;
-    onControls({ fitHome, toggleFullscreen, zoomIn: () => map.zoomIn(), zoomOut: () => map.zoomOut() });
+    const fitBounds: MapControls["fitBounds"] = ([w, s, e, n]) => map.fitBounds([[s, w], [n, e]], { padding: [30, 30], maxZoom: 15 });
+    onControls({ fitHome, fitBounds, toggleFullscreen, zoomIn: () => map.zoomIn(), zoomOut: () => map.zoomOut() });
   }, [map, onControls, fitHome, toggleFullscreen]);
 
   useEffect(() => {
