@@ -26,6 +26,7 @@ export type Dataset = {
   uploader_name: string | null;
   /** email of the admin account that uploaded it */
   uploaded_by: string | null;
+  uploaded_by_id?: number | null;
   /** how a plain file opens in the viewer; null = download only */
   preview: "pdf" | "image" | "text" | null;
   download_formats: DownloadFormat[];
@@ -97,7 +98,22 @@ async function json<T>(res: Response, fallback: string): Promise<T> {
   return res.json();
 }
 
+export type NasStatus = {
+  connected: boolean;
+  share: string;
+  mounted_device: string | null;
+  mount_point: string;
+  fstype: string | null;
+  writable: boolean;
+  free_bytes: number | null;
+  total_bytes: number | null;
+  message: string;
+};
+
 export const datasetService = {
+  nasStatus: async (): Promise<NasStatus> =>
+    json(await apiFetch(`/api/datasets/nas-status`), "Could not check NAS status"),
+
   list: async (filters: { category?: string; criterion?: string } = {}): Promise<Dataset[]> => {
     const params = new URLSearchParams(Object.entries(filters).filter(([, v]) => v) as [string, string][]);
     return json(await apiFetch(`/api/datasets?${params}`), "Could not load datasets");
@@ -106,12 +122,14 @@ export const datasetService = {
   get: async (id: number): Promise<Dataset> => json(await apiFetch(`/api/datasets/${id}`), "Could not load dataset"),
 
   upload: (
-    file: File,
+    files: File | File[],
     meta: { category: string; uploaderName: string; title: string; description?: string; criterion?: string; joinField?: string },
     onProgress: (fraction: number) => void,
   ) => {
     const form = new FormData();
-    form.append("file", file);
+    const list = Array.isArray(files) ? files : [files];
+    if (list.length === 1) form.append("file", list[0]);
+    else for (const f of list) form.append("files", f);
     form.append("category", meta.category);
     form.append("uploader_name", meta.uploaderName);
     form.append("title", meta.title);

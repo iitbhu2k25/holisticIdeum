@@ -8,6 +8,7 @@ Rows are added or updated by email; accounts missing from the file are left alon
 (disable them with active=no). Passwords are only stored hashed in the database.
 """
 import csv
+import threading
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -19,6 +20,58 @@ from app.database.models.model_user import ROLES, ROLE_USER
 
 USERS_CSV = MEDIA_DIR / "user" / "users.csv"
 FALSE_VALUES = {"no", "false", "0", "n", "disabled"}
+CSV_FIELDS = ["email", "password", "role", "full_name", "active"]
+_CSV_LOCK = threading.Lock()
+
+
+def upsert_user_in_csv(
+    email: str,
+    password: str | None = None,
+    role: str | None = None,
+    full_name: str | None = None,
+    active: bool | None = None,
+    path: Path = USERS_CSV,
+) -> None:
+    """Create or update a user row in media/user/users.csv safely."""
+    norm_email = email.strip().lower()
+    if not norm_email:
+        return
+    with _CSV_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows: list[dict[str, str]] = []
+        if path.exists():
+            with path.open(newline="", encoding="utf-8-sig") as f:
+                for r in csv.DictReader(f):
+                    clean = {k: (r.get(k) or "").strip() for k in CSV_FIELDS}
+                    if clean["email"]:
+                        rows.append(clean)
+
+        existing = next((r for r in rows if r["email"].lower() == norm_email), None)
+        if existing is None:
+            if not password:
+                return
+            rows.append({
+                "email": norm_email,
+                "password": password,
+                "role": (role or ROLE_USER).lower(),
+                "full_name": (full_name or ("Data Admin" if role == "superuser" else "User")).strip(),
+                "active": "yes" if (True if active is None else active) else "no",
+            })
+        else:
+            existing["email"] = norm_email
+            if password is not None:
+                existing["password"] = password
+            if role is not None:
+                existing["role"] = role.lower()
+            if full_name is not None:
+                existing["full_name"] = full_name.strip()
+            if active is not None:
+                existing["active"] = "yes" if active else "no"
+
+        with path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
 
 
 def sync_users_from_csv(db: Session, path: Path = USERS_CSV) -> dict:

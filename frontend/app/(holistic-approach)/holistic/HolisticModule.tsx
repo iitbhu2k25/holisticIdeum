@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import "leaflet/dist/leaflet.css";
-import { Columns2, Database, PanelLeft, PanelRight, SlidersHorizontal, X } from "lucide-react";
+import { ArrowLeft, Columns2, Database, PanelLeft, PanelRight, SlidersHorizontal, X } from "lucide-react";
 import AdminLocation, { STAGE_CONFIGS } from "./components/AdminLocation";
 import type { BasemapType } from "../../shared/types";
 import type { RwqSeason } from "../../shared/map-layers/NirmalRwqLayer";
@@ -192,6 +193,11 @@ function emptySnapshot(): StageSnapshot {
 }
 
 export default function HolisticModule({ hideLeftPanel = false }: HolisticModuleProps) {
+  const router = useRouter();
+  const goBack = () => {
+    if (typeof window !== "undefined" && window.history.length > 1) router.back();
+    else router.push("/homepage");
+  };
   const backendBase = BACKEND_URL;
   const {
     loading,
@@ -676,6 +682,14 @@ export default function HolisticModule({ hideLeftPanel = false }: HolisticModule
     <div className="flex h-screen flex-col bg-slate-100">
       {/* ── top bar ── */}
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3">
+        <button
+          type="button"
+          onClick={goBack}
+          title="Go back"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" /> Back
+        </button>
         <button
           type="button"
           onClick={() => setLeftOpen((v) => !v)}

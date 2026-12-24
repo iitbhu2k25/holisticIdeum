@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import {
-  Activity, ArrowRight, Columns2, Database, Droplets, Factory, Layers, MapPin, MousePointerClick, Save, Waves,
+  Activity, ArrowRight, Database, Droplets, Factory, Layers, MapPin, MousePointerClick, Save, Waves,
 } from 'lucide-react';
 import { DATASET_CATEGORIES } from '../../shared/config';
 
@@ -27,7 +27,7 @@ const DATA_LINKS = [
 const STEPS = [
   { icon: MousePointerClick, title: 'Pick your area', text: 'Select zones, or draw a polygon on the map.' },
   { icon: Layers, title: 'Add data', text: 'Choose criteria and uploaded datasets; everything is clipped to your area.' },
-  { icon: Save, title: 'Compare & save', text: 'Compare side by side in Split view. Sign in to keep your sessions.' },
+  { icon: Save, title: 'Save & export', text: 'Save your analysis and sign in to keep your sessions.' },
 ];
 
 export default function HomePage() {
@@ -48,9 +48,6 @@ export default function HomePage() {
           <div className="mt-8 flex flex-wrap gap-3">
             <Link href="/holistic" className="inline-flex items-center gap-2 rounded-xl bg-sky-500 px-5 py-3 font-semibold text-white shadow-lg hover:bg-sky-400">
               Open Holistic module <ArrowRight className="h-4 w-4" />
-            </Link>
-            <Link href="/split" className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-5 py-3 font-semibold text-white ring-1 ring-white/30 backdrop-blur hover:bg-white/20">
-              <Columns2 className="h-4 w-4" /> Split view
             </Link>
           </div>
         </div>

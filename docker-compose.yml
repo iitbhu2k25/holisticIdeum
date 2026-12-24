@@ -27,6 +27,8 @@ services:
       - "9000:8000"
     env_file:
       - ./backend/.env
+    environment:
+      NAS_SHARE: "${NAS_SHARE:-//iit_bhu.local/holistic_database}"
     volumes:
       - ./backend:/home/app:z
       - nas_datasets:/home/app/media/datasets
@@ -114,4 +116,4 @@ volumes:
     driver_opts:
       type: cifs
       o: "username=${NAS_USER:?set NAS_USER in .env},password=${NAS_PASSWORD:?set NAS_PASSWORD in .env},uid=1000,gid=1000,file_mode=0775,dir_mode=0775"
-      device: "${NAS_SHARE:-//iit_bhu.local/iit_bhu_dss_nas/Slcr Database}"
+      device: "${NAS_SHARE:-//iit_bhu.local/holistic_database}"

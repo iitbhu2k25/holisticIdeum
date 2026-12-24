@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
-  AlertTriangle, CheckCircle2, ChevronDown, CloudUpload, Database, File as FileIcon, HardDrive, Info, Layers, Loader2,
+  AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, CloudUpload, Database, File as FileIcon, HardDrive, Info, Layers, Loader2,
   RefreshCw, RotateCcw, Search, SearchX, Trash2, UserRound, X, XCircle,
 } from "lucide-react";
 import { DATASET_CATEGORIES } from "../../shared/config";
 import { getDictionaryCriteriaGroups } from "../../shared/data-dictionary";
-import { Dataset, datasetService, formatBytes } from "../../shared/services/datasetService";
+import { Dataset, datasetService, formatBytes, type NasStatus } from "../../shared/services/datasetService";
 import { loadDatasets } from "../../shared/components/DatasetCatalog";
 import { useAuth } from "../../shared/auth/useAuth";
 import { CategoryChip, formatDate, KindIcon, StatCard } from "../../database/components/ui";
@@ -20,11 +21,58 @@ const NAME_KEY = "dss_uploader_name";
 
 type QueueItem = {
   key: string;
-  file: File;
+  files: File[];
+  name: string;
+  size: number;
+  kindNote?: string;
   progress: number;
   state: "waiting" | "uploading" | "done" | "duplicate" | "error";
   message?: string;
 };
+
+const SHP_REQUIRED_EXTS = [".cpg", ".dbf", ".shp", ".prj", ".shx"] as const;
+const SHP_COMPANION_EXTS = new Set<string>([...SHP_REQUIRED_EXTS, ".sbn", ".sbx", ".qpj", ".xml", ".fix", ".aih", ".ain", ".atx", ".mxs"]);
+
+function splitShpName(file: File): { dir: string; stem: string; ext: string } {
+  const rel = file.webkitRelativePath || "";
+  const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith(".shp.xml")) return { dir, stem: file.name.slice(0, -8), ext: ".xml" };
+  const dot = file.name.lastIndexOf(".");
+  return dot > 0 ? { dir, stem: file.name.slice(0, dot), ext: file.name.slice(dot).toLowerCase() } : { dir, stem: file.name, ext: "" };
+}
+
+async function readDroppedEntries(dataTransfer: DataTransfer): Promise<File[]> {
+  const items = Array.from(dataTransfer.items || []);
+  const entries = items
+    .map((item) => (item as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntry | null }).webkitGetAsEntry?.())
+    .filter((e): e is FileSystemEntry => !!e);
+  if (!entries.length) return Array.from(dataTransfer.files || []);
+
+  const walk = async (entry: FileSystemEntry): Promise<File[]> => {
+    if (entry.isFile) {
+      return new Promise((resolve) => {
+        (entry as FileSystemFileEntry).file((f) => resolve([f]), () => resolve([]));
+      });
+    }
+    if (entry.isDirectory) {
+      const reader = (entry as FileSystemDirectoryEntry).createReader();
+      const allEntries: FileSystemEntry[] = [];
+      const readBatch = (): Promise<FileSystemEntry[]> =>
+        new Promise((resolve) => reader.readEntries((batch) => resolve(batch), () => resolve([])));
+      while (true) {
+        const batch = await readBatch();
+        if (!batch.length) break;
+        allEntries.push(...batch);
+      }
+      const nested = await Promise.all(allEntries.map(walk));
+      return nested.flat();
+    }
+    return [];
+  };
+
+  return (await Promise.all(entries.map(walk))).flat();
+}
 type StatusFilter = "all" | Dataset["status"];
 type AdminEntry = {
   id: string;
@@ -43,12 +91,12 @@ type AdminEntry = {
 
 const FORMAT_HELP = [
   ["Raster", "GeoTIFF (.tif) with a coordinate system"],
-  ["Shapefile", ".zip containing .shp, .shx, .dbf and .prj"],
+  ["Shapefile", ".zip (with .shp, .shx, .dbf, .prj) or a single folder containing .cpg, .dbf, .shp, .prj, and .shx"],
   ["Vector", "GeoJSON, GeoPackage (.gpkg) or KML"],
   ["CSV / Excel", "lat/lon columns → points; otherwise a column with zone names (A, B, …) is joined to the zones; otherwise kept as a table"],
   ["Any other file", "PDF, Word, PowerPoint, images, text … are stored as they are; PDFs and images open in the Database viewer, the rest can be downloaded"],
 ];
-const FORMAT_TAGS = ["GeoTIFF", "Shapefile .zip", "GeoJSON", "GPKG", "KML", "CSV", "Excel", "PDF", "Any document"];
+const FORMAT_TAGS = ["GeoTIFF", "Shapefile (.zip / folder)", "GeoJSON", "GPKG", "KML", "CSV", "Excel", "PDF", "Any document"];
 
 const CATEGORY_COLOR = new Map<string, string>(DATASET_CATEGORIES.map((c) => [c.key, c.color]));
 
@@ -88,7 +136,15 @@ function Step({ n, title, hint, children }: { n: number; title: string; hint?: s
 const INPUT = "w-full rounded-lg border bg-white px-3 py-2 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-sky-500 focus:ring-4 focus:ring-sky-500/10";
 
 export default function DatasetAdminPage() {
+  const router = useRouter();
   const { user } = useAuth();
+  const goBack = () => {
+    if (typeof window !== "undefined" && window.history.length > 1 && !document.referrer.includes("/admin/login")) {
+      router.back();
+    } else {
+      router.push("/database");
+    }
+  };
   const [category, setCategory] = useState<string>(DATASET_CATEGORIES[0].key);
   const [criterion, setCriterion] = useState("");
   const [otherCriterion, setOtherCriterion] = useState("");
@@ -99,12 +155,15 @@ export default function DatasetAdminPage() {
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [dragging, setDragging] = useState(false);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
+  const [nasStatus, setNasStatus] = useState<NasStatus | null>(null);
+  const [nasLoading, setNasLoading] = useState(true);
   const [listError, setListError] = useState("");
   const [listLoading, setListLoading] = useState(true);
   const [filter, setFilter] = useState<string>("all");
   const [status, setStatus] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
   const uploading = queue.some((q) => q.state === "uploading");
   const isOther = category === "other";
 
@@ -118,14 +177,34 @@ export default function DatasetAdminPage() {
   }, [criteriaGroups, criterion]);
 
   const refresh = useCallback(async () => {
-    try {
-      setDatasets(await loadDatasets(true));
+    setNasLoading(true);
+    const [dsRes, nasRes] = await Promise.allSettled([
+      loadDatasets(true),
+      datasetService.nasStatus(),
+    ]);
+    if (dsRes.status === "fulfilled") {
+      setDatasets(dsRes.value);
       setListError("");
-    } catch (err) {
-      setListError(err instanceof Error ? err.message : "Could not load datasets");
-    } finally {
-      setListLoading(false);
+    } else {
+      setListError(dsRes.reason instanceof Error ? dsRes.reason.message : "Could not load datasets");
     }
+    if (nasRes.status === "fulfilled") {
+      setNasStatus(nasRes.value);
+    } else {
+      setNasStatus({
+        connected: false,
+        share: "//iit_bhu.local/holistic_database",
+        mounted_device: null,
+        mount_point: "/home/app/media/datasets",
+        fstype: null,
+        writable: false,
+        free_bytes: null,
+        total_bytes: null,
+        message: nasRes.reason instanceof Error ? nasRes.reason.message : "Could not check NAS status",
+      });
+    }
+    setNasLoading(false);
+    setListLoading(false);
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
@@ -146,13 +225,70 @@ export default function DatasetAdminPage() {
   }, [datasets, refresh]);
 
   const addFiles = (files: FileList | File[]) => {
-    const items: QueueItem[] = Array.from(files).map((file) => ({
-      key: `${file.name}-${file.size}-${file.lastModified}`,
-      file,
-      progress: 0,
-      state: file.size > MAX_BYTES ? "error" : "waiting",
-      message: file.size > MAX_BYTES ? "Larger than the 1 GB limit" : undefined,
-    }));
+    const raw = Array.from(files);
+    const shpGroups = new Map<string, { stem: string; files: File[] }>();
+    const singles: File[] = [];
+
+    for (const file of raw) {
+      const { dir, stem, ext } = splitShpName(file);
+      if (SHP_COMPANION_EXTS.has(ext) && ext !== ".xml") {
+        const gKey = `${dir}::${stem.toLowerCase()}`;
+        const g = shpGroups.get(gKey) ?? { stem, files: [] };
+        g.files.push(file);
+        shpGroups.set(gKey, g);
+      } else {
+        singles.push(file);
+      }
+    }
+
+    // Attach .shp.xml to its matching shapefile group if present
+    const remainingSingles: File[] = [];
+    for (const file of singles) {
+      const { dir, stem, ext } = splitShpName(file);
+      const gKey = `${dir}::${stem.toLowerCase()}`;
+      if (ext === ".xml" && shpGroups.has(gKey)) {
+        shpGroups.get(gKey)!.files.push(file);
+      } else {
+        remainingSingles.push(file);
+      }
+    }
+
+    const items: QueueItem[] = [];
+    for (const [gKey, group] of shpGroups) {
+      const exts = new Set(group.files.map((f) => splitShpName(f).ext));
+      const missing = SHP_REQUIRED_EXTS.filter((req) => !exts.has(req));
+      const totalSize = group.files.reduce((sum, f) => sum + f.size, 0);
+      const shpFile = group.files.find((f) => splitShpName(f).ext === ".shp");
+      const displayName = shpFile ? shpFile.name : `${group.stem}.shp`;
+      const errorMsg = missing.length
+        ? `Missing ${missing.join(", ")} — upload a .zip or include .cpg, .dbf, .shp, .prj, and .shx in one folder`
+        : totalSize > MAX_BYTES
+          ? "Larger than the 1 GB limit"
+          : undefined;
+      items.push({
+        key: `shp-${gKey}-${totalSize}`,
+        files: group.files,
+        name: displayName,
+        size: totalSize,
+        kindNote: `Shapefile folder · ${group.files.length} files`,
+        progress: 0,
+        state: errorMsg ? "error" : "waiting",
+        message: errorMsg,
+      });
+    }
+
+    for (const file of remainingSingles) {
+      items.push({
+        key: `${file.name}-${file.size}-${file.lastModified}`,
+        files: [file],
+        name: file.name,
+        size: file.size,
+        progress: 0,
+        state: file.size > MAX_BYTES ? "error" : "waiting",
+        message: file.size > MAX_BYTES ? "Larger than the 1 GB limit" : undefined,
+      });
+    }
+
     // finished rows are dropped, so choosing the same file again re-queues it (and shows the duplicate notice)
     setQueue((prev) => {
       const pending = prev.filter((p) => p.state === "uploading" || p.state === "waiting");
@@ -170,7 +306,7 @@ export default function DatasetAdminPage() {
       patch(item.key, { state: "uploading", progress: 0 });
       try {
         const { promise } = datasetService.upload(
-          item.file,
+          item.files,
           {
             category,
             uploaderName: uploaderName.trim(),
@@ -195,7 +331,7 @@ export default function DatasetAdminPage() {
   };
 
   const remove = async (ds: Dataset) => {
-    if (!confirm(`Delete "${ds.title}"? This removes the file and its map layer for everyone.`)) return;
+    if (!confirm(`Delete "${ds.title}"? This removes it from the active Database and moves its files to the deleted folder on the NAS.`)) return;
     try {
       await datasetService.remove(ds.id);
       await refresh();
@@ -247,12 +383,14 @@ export default function DatasetAdminPage() {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.title.localeCompare(b.title));
   }, [allEntries, filter, status, search]);
 
-  const hasCsv = queue.some((q) => q.state === "waiting" && /\.(csv|xlsx)$/i.test(q.file.name));
+  const hasCsv = queue.some((q) => q.state === "waiting" && q.files.length === 1 && /\.(csv|xlsx)$/i.test(q.name));
   const waitingCount = queue.filter((q) => q.state === "waiting").length;
   const criterionMissing = (isOther && !criterion) || (criterion === OTHER && !otherCriterion.trim());
   const titleMissing = !title.trim();
-  const canUpload = !uploading && !!uploaderName.trim() && !criterionMissing && !titleMissing && waitingCount > 0;
-  const blocker = !uploaderName.trim() ? "Enter your name in step 1"
+  const nasReady = nasStatus?.connected ?? false;
+  const canUpload = !uploading && nasReady && !!uploaderName.trim() && !criterionMissing && !titleMissing && waitingCount > 0;
+  const blocker = !nasLoading && !nasReady ? "Database storage is disconnected"
+    : !uploaderName.trim() ? "Enter your name in step 1"
     : criterionMissing ? "Choose the parameter in step 3"
     : titleMissing ? "Enter a title in step 4"
     : !waitingCount ? "Add at least one file" : "";
@@ -273,7 +411,28 @@ export default function DatasetAdminPage() {
               <p className="mt-0.5 text-sm text-slate-500">Add data by Ganga pillar. Once processed it appears in the Database, Holistic and Split modules for every user.</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={goBack}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50">
+              <ArrowLeft className="h-4 w-4" /> Back
+            </button>
+            <span
+              title={nasLoading ? "Checking database connection" : nasStatus?.connected ? "Connected to database" : nasStatus?.message || "Disconnected"}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold shadow-sm ${
+                nasLoading
+                  ? "border-slate-200 bg-white text-slate-600"
+                  : nasStatus?.connected
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-red-200 bg-red-50 text-red-700"
+              }`}
+            >
+              <span className={`h-2 w-2 rounded-full ${nasLoading ? "bg-slate-400 animate-pulse" : nasStatus?.connected ? "bg-emerald-500" : "bg-red-500"}`} />
+              {nasLoading
+                ? "Checking…"
+                : nasStatus?.connected
+                  ? "Connected to database"
+                  : "Disconnected"}
+            </span>
             {user?.email ? (
               <span className="hidden items-center gap-2 rounded-full border border-slate-200 bg-white py-1 pl-1 pr-3 text-xs text-slate-600 shadow-sm sm:inline-flex">
                 <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-slate-500"><UserRound className="h-3.5 w-3.5" /></span>
@@ -288,6 +447,14 @@ export default function DatasetAdminPage() {
       </header>
 
       <div className="mx-auto max-w-[1600px] space-y-5 px-4 py-6 sm:px-6">
+        {!nasLoading && nasStatus && !nasStatus.connected ? (
+          <p role="alert" className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              <strong>Disconnected:</strong> {nasStatus.message}. Uploads are disabled until connected to database storage.
+            </span>
+          </p>
+        ) : null}
         {/* Overview: status cards filter the list */}
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
           <StatCard icon={Layers} label="All data" value={listLoading ? "…" : allEntries.length} tone="bg-slate-900 text-white"
@@ -391,14 +558,19 @@ export default function DatasetAdminPage() {
                 ) : null}
               </Step>
 
-              <Step n={4} title="Files" hint="Up to 1 GB each. Several files can be uploaded at once.">
+              <Step n={4} title="Files" hint="Up to 1 GB each. Shapefiles must be .zip or a folder with .cpg, .dbf, .shp, .prj, and .shx.">
                 <div
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.current?.click(); } }}
                   onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
                   onDragLeave={() => setDragging(false)}
-                  onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}
+                  onDrop={async (e) => {
+                    e.preventDefault();
+                    setDragging(false);
+                    const files = await readDroppedEntries(e.dataTransfer);
+                    if (files.length) addFiles(files);
+                  }}
                   onClick={() => fileInput.current?.click()}
                   className={`group flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-7 text-center outline-none transition focus-visible:ring-4 focus-visible:ring-sky-500/20 ${
                     dragging ? "scale-[1.01] border-sky-500 bg-sky-50" : "border-slate-200 bg-slate-50/60 hover:border-sky-400 hover:bg-sky-50/40"
@@ -408,7 +580,20 @@ export default function DatasetAdminPage() {
                     <CloudUpload className="h-6 w-6" />
                   </span>
                   <p className="text-sm font-medium text-slate-800">
-                    {dragging ? "Drop to add" : <>Drag files here or <span className="text-sky-700 underline underline-offset-2">browse</span></>}
+                    {dragging ? "Drop to add" : (
+                      <>
+                        Drag files or folder here,{" "}
+                        <span className="text-sky-700 underline underline-offset-2">browse files</span>
+                        {" or "}
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); folderInput.current?.click(); }}
+                          className="text-sky-700 underline underline-offset-2 hover:text-sky-900"
+                        >
+                          select shapefile folder
+                        </button>
+                      </>
+                    )}
                   </p>
                   <div className="mt-3 flex flex-wrap justify-center gap-1">
                     {FORMAT_TAGS.map((t) => (
@@ -416,6 +601,14 @@ export default function DatasetAdminPage() {
                     ))}
                   </div>
                   <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
+                  <input
+                    ref={folderInput}
+                    type="file"
+                    multiple
+                    {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+                    className="hidden"
+                    onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }}
+                  />
                 </div>
 
                 {queue.length ? (
@@ -433,14 +626,15 @@ export default function DatasetAdminPage() {
                               : <FileIcon className="h-4 w-4" />}
                           </span>
                           <div className="min-w-0 flex-1">
-                            <p className="truncate font-medium text-slate-800" title={q.file.name}>{q.file.name}</p>
+                            <p className="truncate font-medium text-slate-800" title={q.name}>{q.name}</p>
                             <p className="text-[11px] text-slate-400">
-                              {formatBytes(q.file.size)}
+                              {formatBytes(q.size)}
+                              {q.kindNote ? ` · ${q.kindNote}` : ""}
                               {q.state === "uploading" ? ` · ${Math.round(q.progress * 100)}%` : q.state === "waiting" ? " · Ready to upload" : ""}
                             </p>
                           </div>
-                          {q.state === "waiting" ? (
-                            <button type="button" aria-label={`Remove ${q.file.name}`} onClick={() => setQueue((prev) => prev.filter((p) => p.key !== q.key))}
+                          {q.state === "waiting" || q.state === "error" ? (
+                            <button type="button" aria-label={`Remove ${q.name}`} onClick={() => setQueue((prev) => prev.filter((p) => p.key !== q.key))}
                               className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X className="h-3.5 w-3.5" /></button>
                           ) : null}
                         </div>
@@ -593,20 +787,27 @@ export default function DatasetAdminPage() {
                         <p className="text-[11px] text-slate-400" title={ds?.uploaded_by ?? undefined}>{entry.addedBy}</p>
                       </td>
                       <td className="py-3 pl-3 pr-4">
-                        {ds ? (
-                          <div className="flex items-center justify-end gap-0.5">
-                            {ds.status === "failed" ? (
-                              <button type="button" onClick={() => retry(ds)} title="Process again" aria-label={`Process ${ds.title} again`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-sky-700 transition hover:bg-sky-50">
-                                <RotateCcw className="h-4 w-4" />
-                              </button>
-                            ) : null}
-                            <button type="button" onClick={() => remove(ds)} title="Delete" aria-label={`Delete ${ds.title}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-50 hover:text-red-600">
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </div>
-                        ) : null}
+                        {ds ? (() => {
+                          const canDelete = !!user && (ds.uploaded_by_id != null
+                            ? ds.uploaded_by_id === user.id
+                            : ds.uploaded_by?.toLowerCase() === user.email.toLowerCase());
+                          return (
+                            <div className="flex items-center justify-end gap-0.5">
+                              {ds.status === "failed" && canDelete ? (
+                                <button type="button" onClick={() => retry(ds)} title="Process again" aria-label={`Process ${ds.title} again`}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-sky-700 transition hover:bg-sky-50">
+                                  <RotateCcw className="h-4 w-4" />
+                                </button>
+                              ) : null}
+                              {canDelete ? (
+                                <button type="button" onClick={() => remove(ds)} title="Delete (moves to NAS deleted folder)" aria-label={`Delete ${ds.title}`}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-50 hover:text-red-600">
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              ) : null}
+                            </div>
+                          );
+                        })() : null}
                       </td>
                     </tr>
                   );})}

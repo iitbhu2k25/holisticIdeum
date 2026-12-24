@@ -45,6 +45,8 @@ export default function Footer() {
                 { label: 'Groundwater', href: '/nirmal-ganga/river-water-quality' },
                 { label: 'MAR Zones', href: '/nirmal-ganga/river-stretches-information' },
                 { label: 'TEM Data', href: '/aviral-ganga/river-discharge-assessment' },
+                { label: 'Database', href: '/database' },
+                { label: 'Split View', href: '/split' },
                 // superuser data upload; signs in at /admin/login first
                 { label: 'Admin (data upload)', href: '/admin/datasets' }
               ].map((link, i) => (

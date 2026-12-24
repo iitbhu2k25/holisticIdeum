@@ -1,9 +1,12 @@
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import uuid
+import zipfile
 from typing import Sequence
 from pathlib import Path
 
@@ -61,6 +64,19 @@ KIND_FOLDER = {
     KIND_TABLE: "Table",
     KIND_FILE: "Document",
 }
+SHP_REQUIRED_EXTS = {".cpg", ".dbf", ".shp", ".prj", ".shx"}
+SHP_ZIP_REQUIRED_EXTS = {".dbf", ".shp", ".prj", ".shx"}
+SHP_COMPANION_EXTS = SHP_REQUIRED_EXTS | {".sbn", ".sbx", ".qpj", ".xml", ".fix", ".aih", ".ain", ".atx", ".mxs"}
+
+
+def _shp_base_stem(filename: str) -> tuple[str, str]:
+    """Return (base_stem, ext) handling double-extension '.shp.xml'."""
+    name = Path(filename).name
+    lower = name.lower()
+    if lower.endswith(".shp.xml"):
+        return name[:-8], ".xml"
+    p = Path(name)
+    return p.stem, p.suffix.lower()
 
 
 def _safe_fs_name(raw: str, fallback: str) -> str:
@@ -106,6 +122,7 @@ def dataset_out(ds: Dataset) -> dict:
         "info": ds.info,
         "uploader_name": ds.uploader_name,
         "uploaded_by": ds.uploader.email if ds.uploader else None,
+        "uploaded_by_id": ds.uploaded_by,
         "preview": _preview_type(ds),
         "download_formats": exports.format_choices(ds.kind),
         "created_at": ds.created_at.isoformat(),
@@ -168,12 +185,87 @@ def clip_geometry(selected_zones: Sequence[str] | None, polygon: dict | None):
 
 class Dataset_service:
 
+    def nas_status() -> dict:
+        """Check whether the datasets folder is actively mounted on the expected CIFS NAS share and writable."""
+        target = MEDIA_DIR / "datasets"
+        target_str = str(target.resolve()) if target.exists() else str(target)
+        expected_share = (os.environ.get("NAS_SHARE") or "//iit_bhu.local/holistic_database").strip().strip('"').strip("'")
+        expected_tail = expected_share.rstrip("/").split("/")[-1].lower()
+
+        mount_device = None
+        fstype = None
+        mount_opts = ""
+        try:
+            with open("/proc/mounts", encoding="utf-8") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 4:
+                        continue
+                    dev, mp, fs, opts = parts[0], parts[1], parts[2], parts[3]
+                    mp_clean = mp.replace("\\040", " ")
+                    if mp_clean == target_str or mp_clean == str(target):
+                        mount_device = dev.replace("\\040", " ")
+                        fstype = fs
+                        mount_opts = opts
+                        break
+        except OSError:
+            pass
+
+        is_cifs = fstype in ("cifs", "smb3")
+        share_matches = bool(mount_device and expected_tail and expected_tail in mount_device.lower())
+        is_rw = "rw" in mount_opts.split(",") if mount_opts else False
+        writable = False
+        free_bytes = None
+        total_bytes = None
+        probe_err = None
+
+        if is_cifs and share_matches and is_rw and target.exists():
+            probe = target / f".nas_probe_{uuid.uuid4().hex}"
+            try:
+                probe.write_bytes(b"ok")
+                probe.unlink(missing_ok=True)
+                writable = True
+                st = os.statvfs(target)
+                free_bytes = st.f_bavail * st.f_frsize
+                total_bytes = st.f_blocks * st.f_frsize
+            except OSError as exc:
+                probe_err = str(exc)
+                try:
+                    probe.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        connected = is_cifs and share_matches and writable
+        if connected:
+            msg = f"Connected to {expected_share}"
+        elif not is_cifs:
+            msg = f"NAS is not mounted at {target_str} (expected {expected_share})"
+        elif not share_matches:
+            msg = f"Mounted share ({mount_device}) does not match {expected_share}"
+        else:
+            msg = f"NAS share is not writable{': ' + probe_err if probe_err else ''}"
+
+        return {
+            "connected": connected,
+            "share": expected_share,
+            "mounted_device": mount_device,
+            "mount_point": str(target),
+            "fstype": fstype,
+            "writable": writable,
+            "free_bytes": free_bytes,
+            "total_bytes": total_bytes,
+            "message": msg,
+        }
+
     def categories() -> list[dict]:
         return [{"key": k, "label": v} for k, v in CATEGORIES.items()]
 
-    def upload(db: Session, user: User, file: UploadFile, category: str, criterion: str | None,
+    def upload(db: Session, user: User, files: Sequence[UploadFile] | UploadFile, category: str, criterion: str | None,
                title: str | None, join_field: str | None, uploader_name: str | None = None,
                description: str | None = None) -> Dataset:
+        nas = Dataset_service.nas_status()
+        if not nas["connected"]:
+            raise JsonError(503, detail=f"Cannot upload: {nas['message']}")
         if category not in CATEGORIES:
             raise JsonError(400, detail=f"Unknown category '{category}'", categories=list(CATEGORIES))
         # "Other" has no fixed criteria, so the uploader names the kind of data (stored as the criterion)
@@ -186,27 +278,104 @@ class Dataset_service:
         if not clean_title:
             raise JsonError(400, detail="Enter a title for the dataset")
         clean_description = (description or "").strip() or None
-        filename = Path(file.filename or "upload").name
-        ext = Path(filename).suffix.lower()
-        # geo formats are converted for the maps; anything else (pdf, docx, images, ...) is kept as a file
-        source_format, kind = FORMATS.get(ext, ((ext.lstrip(".") or "file")[:20], KIND_FILE))
 
-        incoming = _datasets_dir() / "_incoming"
-        incoming.mkdir(exist_ok=True)
-        tmp = incoming / f"{uuid.uuid4().hex}{ext}"
-        digest, size = hashlib.sha256(), 0
+        upload_files = [files] if isinstance(files, UploadFile) else list(files)
+        if not upload_files:
+            raise JsonError(400, detail="No file was uploaded")
+
+        incoming_root = _datasets_dir() / "_incoming"
+        incoming_root.mkdir(exist_ok=True)
+        batch_dir = incoming_root / uuid.uuid4().hex
+        batch_dir.mkdir(parents=True, exist_ok=True)
+
         try:
-            with tmp.open("wb") as out:
-                while chunk := file.file.read(CHUNK):
-                    size += len(chunk)
-                    if size > MAX_UPLOAD_BYTES:
-                        raise JsonError(413, detail="File is larger than the 1 GB limit")
-                    digest.update(chunk)
-                    out.write(chunk)
-            if size == 0:
-                raise JsonError(400, detail="The file is empty")
+            if len(upload_files) == 1:
+                up = upload_files[0]
+                filename = Path(up.filename or "upload").name
+                ext = Path(filename).suffix.lower()
+                if ext in (SHP_REQUIRED_EXTS | {".sbn", ".sbx"}):
+                    raise JsonError(
+                        400,
+                        detail="Shapefile must be uploaded as a .zip, or upload a single folder containing .cpg, .dbf, .shp, .prj, and .shx together.",
+                    )
+                source_format, kind = FORMATS.get(ext, ((ext.lstrip(".") or "file")[:20], KIND_FILE))
+                tmp = batch_dir / f"single{ext}"
+                digest, size = hashlib.sha256(), 0
+                with tmp.open("wb") as out:
+                    while chunk := up.file.read(CHUNK):
+                        size += len(chunk)
+                        if size > MAX_UPLOAD_BYTES:
+                            raise JsonError(413, detail="File is larger than the 1 GB limit")
+                        digest.update(chunk)
+                        out.write(chunk)
+                if size == 0:
+                    raise JsonError(400, detail="The file is empty")
+                if ext == ".zip":
+                    try:
+                        with zipfile.ZipFile(tmp) as zf:
+                            exts_in_zip = {Path(n).suffix.lower() for n in zf.namelist() if not n.endswith("/")}
+                    except zipfile.BadZipFile:
+                        raise JsonError(400, detail="Invalid .zip file")
+                    missing_zip = SHP_ZIP_REQUIRED_EXTS - exts_in_zip
+                    if missing_zip:
+                        raise JsonError(
+                            400,
+                            detail=f"Shapefile .zip is missing required file(s): {', '.join(sorted(missing_zip))}",
+                        )
+                file_hash = digest.hexdigest()
+                staged_files = [(tmp, filename)]
+                primary_filename = filename
+            else:
+                parsed: list[tuple[UploadFile, str, str, str]] = []
+                for up in upload_files:
+                    fname = Path(up.filename or "file").name
+                    stem, ext = _shp_base_stem(fname)
+                    if ext not in SHP_COMPANION_EXTS:
+                        raise JsonError(
+                            400,
+                            detail="Multiple files can only be uploaded together for a single shapefile (.cpg, .dbf, .shp, .prj, .shx).",
+                        )
+                    parsed.append((up, fname, stem, ext))
 
-            file_hash = digest.hexdigest()
+                present_exts = {ext for _, _, _, ext in parsed}
+                missing = SHP_REQUIRED_EXTS - present_exts
+                if missing:
+                    raise JsonError(
+                        400,
+                        detail=f"Incomplete shapefile: missing {', '.join(sorted(missing))}. Upload a .zip or include .cpg, .dbf, .shp, .prj, and .shx in one folder.",
+                    )
+                stems = {stem.lower() for _, _, stem, ext in parsed if ext in SHP_REQUIRED_EXTS}
+                if len(stems) != 1:
+                    raise JsonError(400, detail="Upload one shapefile at a time (all component files must have the same name).")
+
+                size = 0
+                per_file_hashes: list[tuple[str, str]] = []
+                staged_files = []
+                shp_filename = next(fname for _, fname, _, ext in parsed if ext == ".shp")
+                for idx, (up, fname, _, ext) in enumerate(parsed):
+                    tmp_part = batch_dir / f"{idx}{ext}"
+                    f_digest = hashlib.sha256()
+                    f_size = 0
+                    with tmp_part.open("wb") as out:
+                        while chunk := up.file.read(CHUNK):
+                            size += len(chunk)
+                            f_size += len(chunk)
+                            if size > MAX_UPLOAD_BYTES:
+                                raise JsonError(413, detail="Total shapefile size is larger than the 1 GB limit")
+                            f_digest.update(chunk)
+                            out.write(chunk)
+                    if f_size == 0 and ext in SHP_REQUIRED_EXTS:
+                        raise JsonError(400, detail=f"Shapefile component '{fname}' is empty")
+                    per_file_hashes.append((fname.lower(), f_digest.hexdigest()))
+                    staged_files.append((tmp_part, fname))
+
+                combo = hashlib.sha256()
+                for name_l, h in sorted(per_file_hashes):
+                    combo.update(f"{name_l}:{h};".encode("utf-8"))
+                file_hash = combo.hexdigest()
+                source_format, kind = "shapefile_dir", KIND_VECTOR
+                primary_filename = shp_filename
+
             existing = db.query(Dataset).filter(Dataset.file_hash == file_hash).first()
             if existing is not None:
                 raise JsonError(
@@ -230,7 +399,7 @@ class Dataset_service:
                 description=clean_description,
                 kind=kind,
                 source_format=source_format,
-                original_filename=filename[:255],
+                original_filename=primary_filename[:255],
                 file_hash=file_hash,
                 size_bytes=size,
                 source_path="",
@@ -251,16 +420,23 @@ class Dataset_service:
             if workdir.exists():
                 workdir = _datasets_dir() / pillar_folder / type_folder / f"{folder_name}_{ds.id}"
             workdir.mkdir(parents=True, exist_ok=True)
-            safe_filename = _safe_fs_name(filename, f"file_{ds.id}{ext if ext and len(ext) <= 10 else ''}")
-            final = workdir / safe_filename
-            shutil.move(str(tmp), final)
+
+            primary_dest = None
+            for staged_path, orig_name in staged_files:
+                orig_ext = Path(orig_name).suffix.lower()
+                safe_name = _safe_fs_name(orig_name, f"file_{ds.id}{orig_ext if orig_ext and len(orig_ext) <= 10 else ''}")
+                dest = workdir / safe_name
+                shutil.move(str(staged_path), dest)
+                if orig_name == primary_filename:
+                    primary_dest = dest
+
             _write_description_file(workdir, clean_description)
-            ds.source_path = str(final)
+            ds.source_path = str(primary_dest or (workdir / primary_filename))
             db.commit()
             db.refresh(ds)
             return ds
         finally:
-            tmp.unlink(missing_ok=True)
+            shutil.rmtree(batch_dir, ignore_errors=True)
 
     def process(dataset_id: int):
         process_dataset(dataset_id)
@@ -313,14 +489,42 @@ class Dataset_service:
         db.commit()
         return ds
 
-    def delete(db: Session, dataset_id: int) -> dict:
+    def delete(db: Session, dataset_id: int, user: User) -> dict:
         ds = db.get(Dataset, dataset_id)
         if ds is None:
             raise JsonError(404, detail="Dataset not found")
+        if ds.uploaded_by != user.id:
+            raise JsonError(403, detail="Only the Data Admin who uploaded this dataset can delete it")
         if ds.geoserver_layer:
             geoserver_publish.unpublish(ds.geoserver_layer, ds.kind)
         if ds.source_path:
-            shutil.rmtree(Path(ds.source_path).parent, ignore_errors=True)
+            workdir = Path(ds.source_path).parent
+            datasets_root = _datasets_dir()
+            if workdir.exists():
+                try:
+                    rel = workdir.relative_to(datasets_root)
+                except ValueError:
+                    rel = Path(workdir.name)
+                # Avoid nesting deleted/ inside deleted/
+                if rel.parts and rel.parts[0] == "deleted":
+                    rel = Path(*rel.parts[1:]) if len(rel.parts) > 1 else Path(workdir.name)
+                target = datasets_root / "deleted" / rel
+                if target.exists():
+                    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+                    target = datasets_root / "deleted" / rel.parent / f"{rel.name}_{ds.id}_{stamp}"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(workdir), str(target))
+                # Clean up now-empty pillar/type folders without touching deleted/ or root
+                parent = workdir.parent
+                while parent != datasets_root and parent.exists():
+                    try:
+                        if parent.name != "deleted" and not any(parent.iterdir()):
+                            parent.rmdir()
+                            parent = parent.parent
+                        else:
+                            break
+                    except OSError:
+                        break
         db.delete(ds)
         db.commit()
         return {"ok": True}
@@ -331,6 +535,8 @@ class Dataset_service:
         try:
             db.execute(text("ALTER TABLE datasets ADD COLUMN IF NOT EXISTS uploader_name VARCHAR(255)"))
             db.execute(text("ALTER TABLE datasets ADD COLUMN IF NOT EXISTS description TEXT"))
+            db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_code_hash VARCHAR(255)"))
+            db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_code_expires_at TIMESTAMP"))
             db.commit()
         except ProgrammingError:
             db.rollback()
@@ -393,16 +599,26 @@ class Dataset_service:
         raise JsonError(400, detail="Table datasets have no geometry to clip")
 
     # ---------------- downloads ----------------
-    def original_file(db: Session, dataset_id: int) -> tuple[Path, str, str, bool]:
-        """(path, download name, media type, inline?) for the file as stored."""
+    def original_file(db: Session, dataset_id: int) -> tuple[Path, str, str, bool, Path | None]:
+        """(path, download name, media type, inline?, tmpdir?) for the file as stored."""
         ds = _ready(db, dataset_id)
         if ds.kind == KIND_FILE:
             ext = Path(ds.original_filename).suffix.lower().lstrip(".")
             media = INLINE_TYPES.get(ext)
-            return Path(ds.file_path), ds.original_filename, media or "application/octet-stream", media is not None
+            return Path(ds.file_path), ds.original_filename, media or "application/octet-stream", media is not None, None
+        if ds.source_format == "shapefile_dir":
+            workdir = Path(ds.source_path).parent
+            tmpdir = exports.new_tempdir()
+            zip_name = f"{exports.safe_name(ds.title)}.zip"
+            zip_path = tmpdir / zip_name
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for p in workdir.iterdir():
+                    if p.is_file() and p.suffix.lower() in SHP_COMPANION_EXTS:
+                        zf.write(p, p.name)
+            return zip_path, zip_name, "application/zip", False, tmpdir
         path = Path(ds.file_path if ds.kind == KIND_RASTER else ds.source_path)
         name = ds.original_filename if path == Path(ds.source_path) else f"{exports.safe_name(ds.title)}{path.suffix}"
-        return path, name, "application/octet-stream", False
+        return path, name, "application/octet-stream", False, None
 
     def export(db: Session, dataset_id: int, fmt: str) -> tuple[Path, str, str, Path | None]:
         """(path, download name, media type, temp folder to delete afterwards or None)."""

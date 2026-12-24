@@ -8,7 +8,7 @@ export default function LoginPage() {
       title="Sign in"
       subtitle="Sign in to save your sessions and see your history"
       defaultNext="/holistic"
-      note="Accounts are issued by the administrator. Contact them if you need access."
+      note="Normal users can view data, save sessions, and register directly. Data Admins sign in from the footer."
     />
   );
 }

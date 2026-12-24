@@ -75,6 +75,59 @@ export async function login(email: string, password: string, portal: "user" | "a
   return data.user;
 }
 
+export type RegisterResult = {
+  approved: boolean;
+  pending_approval: boolean;
+  message: string;
+  user: AuthUser;
+};
+
+export async function registerAccount(
+  email: string,
+  password: string,
+  fullName: string,
+  portal: "user" | "admin" = "user",
+): Promise<RegisterResult> {
+  const res = await fetch(`${BACKEND_URL}/api/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password, full_name: fullName, portal }),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res, "Registration failed"));
+  const data = await res.json();
+  if (data.approved && data.access_token) {
+    write({ access_token: data.access_token, refresh_token: data.refresh_token, user: data.user });
+  }
+  return data;
+}
+
+export async function forgotPassword(email: string, portal: "user" | "admin" = "user"): Promise<string> {
+  const res = await fetch(`${BACKEND_URL}/api/auth/forgot-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, portal }),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res, "Could not send reset code"));
+  const data = await res.json();
+  return data.message;
+}
+
+export async function resetPassword(
+  email: string,
+  code: string,
+  newPassword: string,
+  portal: "user" | "admin" = "user",
+): Promise<string> {
+  const res = await fetch(`${BACKEND_URL}/api/auth/reset-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, code, new_password: newPassword, portal }),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res, "Could not reset password"));
+  const data = await res.json();
+  return data.message;
+}
+
 export function logout(redirect = true) {
   write(null);
   if (redirect) window.location.replace("/homepage");

@@ -1,8 +1,8 @@
 """generated on start
 
-Revision ID: 665bf913191b
+Revision ID: b76f10612a53
 Revises: 
-Create Date: 2026-12-07 06:44:27.144757
+Create Date: 2026-12-23 12:01:07.041841
 
 """
 from typing import Sequence, Union
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = '665bf913191b'
+revision: str = 'b76f10612a53'
 down_revision: Union[str, None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -41,6 +41,8 @@ def upgrade() -> None:
     sa.Column('role', sa.String(length=20), nullable=False),
     sa.Column('is_active', sa.Boolean(), nullable=False),
     sa.Column('last_login', sa.DateTime(), nullable=True),
+    sa.Column('reset_code_hash', sa.String(length=255), nullable=True),
+    sa.Column('reset_code_expires_at', sa.DateTime(), nullable=True),
     sa.Column('id', sa.Integer(), autoincrement=True, nullable=False),
     sa.Column('created_at', sa.DateTime(), nullable=False),
     sa.Column('modified_at', sa.DateTime(), nullable=False),
@@ -54,6 +56,7 @@ def upgrade() -> None:
     sa.Column('title', sa.String(length=255), nullable=False),
     sa.Column('category', sa.String(length=20), nullable=False),
     sa.Column('criterion', sa.String(length=255), nullable=True),
+    sa.Column('description', sa.Text(), nullable=True),
     sa.Column('kind', sa.String(length=20), nullable=False),
     sa.Column('source_format', sa.String(length=20), nullable=False),
     sa.Column('original_filename', sa.String(length=255), nullable=False),

@@ -280,6 +280,7 @@ def process_file(ds: Dataset, workdir: Path) -> None:
 PROCESSORS = {
     "geotiff": process_raster,
     "shapefile": process_vector,
+    "shapefile_dir": process_vector,
     "geojson": process_vector,
     "gpkg": process_vector,
     "kml": process_vector,

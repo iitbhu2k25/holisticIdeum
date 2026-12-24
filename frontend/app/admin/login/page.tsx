@@ -5,10 +5,10 @@ export default function AdminLoginPage() {
   return (
     <SignInPage
       portal="admin"
-      title="Administrator sign in"
+      title="Data Admin sign in"
       subtitle="Data upload and management"
       defaultNext="/admin/datasets"
-      note="For administrators only. Users sign in from the menu bar."
+      note="New Data Admin registrations require manual approval before uploading data."
     />
   );
 }

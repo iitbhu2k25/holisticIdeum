@@ -18,6 +18,8 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(20), nullable=False, default=ROLE_USER)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_login: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    reset_code_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    reset_code_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     sessions: Mapped[List["User_Session"]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
