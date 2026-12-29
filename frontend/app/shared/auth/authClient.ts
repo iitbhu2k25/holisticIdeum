@@ -1,4 +1,4 @@
-// Cookie-first authentication client (HttpOnly server cookies + in-memory token + cross-tab BroadcastChannel sync).
+// Auth client: HttpOnly server cookies (same-site) + persistent Bearer token fallback (cross-domain .in <-> .xyz) + cross-tab sync.
 import { BACKEND_URL } from "../config";
 import { notify } from "../notifications/notify";
 
@@ -10,14 +10,37 @@ export type AuthUser = {
 };
 
 const USER_STORAGE_KEY = "dss_user";
+const ACCESS_TOKEN_KEY = "dss_access_token";
+const REFRESH_TOKEN_KEY = "dss_refresh_token";
 const LEGACY_STORAGE_KEY = "dss_auth";
 const ROLE_COOKIE = "dss_role";
 const AUTH_EVENT = "dss-auth-change";
 const SYNC_CHANNEL = "slcr-dss-sync";
 
-// Keep short-lived access token in JS memory only (HttpOnly cookies handle reload/cross-tab/SSO persistence).
+// Cached in memory and persisted in localStorage so cross-domain deployments
+// (e.g. holistic.slcrdss.in -> holistic.slcrdss.xyz) stay authenticated across full page reloads
+// even when third-party cookies are blocked or domain-mismatched.
 let memoryAccessToken: string | null = null;
 let memoryRefreshToken: string | null = null;
+
+function readStorage(key: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors (private mode / quota)
+  }
+}
 
 function broadcastTabSync(user: AuthUser | null) {
   if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return;
@@ -35,11 +58,19 @@ function readUser(): AuthUser | null {
   try {
     const raw = localStorage.getItem(USER_STORAGE_KEY);
     if (raw) return JSON.parse(raw) as AuthUser;
-    // Migrate legacy dss_auth cache cleanly so raw JWTs are stripped from localStorage.
+    // Migrate legacy dss_auth cache if present.
     const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
     if (legacy) {
-      const parsed = JSON.parse(legacy) as { user?: AuthUser };
+      const parsed = JSON.parse(legacy) as { user?: AuthUser; access_token?: string; refresh_token?: string };
       localStorage.removeItem(LEGACY_STORAGE_KEY);
+      if (parsed?.access_token) {
+        memoryAccessToken = parsed.access_token;
+        writeStorage(ACCESS_TOKEN_KEY, parsed.access_token);
+      }
+      if (parsed?.refresh_token) {
+        memoryRefreshToken = parsed.refresh_token;
+        writeStorage(REFRESH_TOKEN_KEY, parsed.refresh_token);
+      }
       if (parsed?.user) {
         localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(parsed.user));
         return parsed.user;
@@ -52,8 +83,22 @@ function readUser(): AuthUser | null {
 }
 
 function writeSession(user: AuthUser | null, tokens?: { access_token?: string; refresh_token?: string }, notifyRemote = true) {
-  memoryAccessToken = tokens?.access_token ?? (user ? memoryAccessToken : null);
-  memoryRefreshToken = tokens?.refresh_token ?? (user ? memoryRefreshToken : null);
+  if (tokens?.access_token) {
+    memoryAccessToken = tokens.access_token;
+    writeStorage(ACCESS_TOKEN_KEY, tokens.access_token);
+  } else if (!user) {
+    memoryAccessToken = null;
+    writeStorage(ACCESS_TOKEN_KEY, null);
+  }
+
+  if (tokens?.refresh_token) {
+    memoryRefreshToken = tokens.refresh_token;
+    writeStorage(REFRESH_TOKEN_KEY, tokens.refresh_token);
+  } else if (!user) {
+    memoryRefreshToken = null;
+    writeStorage(REFRESH_TOKEN_KEY, null);
+  }
+
   if (typeof window !== "undefined") {
     localStorage.removeItem(LEGACY_STORAGE_KEY);
     if (user) {
@@ -73,7 +118,13 @@ export function getUser(): AuthUser | null {
 }
 
 export function getAccessToken(): string | null {
+  if (!memoryAccessToken) memoryAccessToken = readStorage(ACCESS_TOKEN_KEY);
   return memoryAccessToken;
+}
+
+function getRefreshToken(): string | null {
+  if (!memoryRefreshToken) memoryRefreshToken = readStorage(REFRESH_TOKEN_KEY);
+  return memoryRefreshToken;
 }
 
 export function onAuthChange(listener: () => void): () => void {
@@ -223,11 +274,12 @@ let refreshing: Promise<boolean> | null = null;
 async function refresh(): Promise<boolean> {
   refreshing ??= (async () => {
     try {
+      const refreshToken = getRefreshToken();
       const res = await fetch(`${BACKEND_URL}/api/auth/refresh`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(memoryRefreshToken ? { refresh_token: memoryRefreshToken } : {}),
+        body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
       });
       if (!res.ok) return false;
       const data = await res.json();
