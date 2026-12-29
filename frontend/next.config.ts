@@ -17,6 +17,13 @@ const nextConfig: NextConfig = {
     ],
   },
   skipTrailingSlashRedirect: true,
+  webpack(config) {
+    config.resolve.fallback = {
+      ...config.resolve.fallback,
+      encoding: false,
+    };
+    return config;
+  },
   async rewrites() {
     return [
       {
