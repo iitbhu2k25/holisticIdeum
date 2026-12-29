@@ -1,23 +1,20 @@
-
 services:
-  # frontend:
-  #   build:
-  #     context: ./frontend/
-  #     dockerfile: dockerfile.frontend
-  #   image: frontend:latest
-  #   ports:
-  #     - "3000:3000"
-  #   env_file:
-  #     - ./frontend/.env.local
-  #   volumes:
-  #     - ./frontend:/home/app:z
-  #     - /home/app/node_modules
-  #     - /home/app/.next
-  #   restart: always
-  #   depends_on:
-  #     - backend
+  frontend:
+    profiles: ["prod", "frontend"]
+    build:
+      context: ./frontend/
+      dockerfile: dockerfile.frontend
+    image: frontend:latest
+    ports:
+      - "${FRONTEND_PORT:-3002}:3000"
+    env_file:
+      - ./frontend/.env.local
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+    restart: always
+    depends_on:
+      - backend
 
- 
   backend:
     build:
       context: ./backend/
@@ -29,12 +26,43 @@ services:
       - ./backend/.env
     environment:
       NAS_SHARE: "${NAS_SHARE:-//iit_bhu.local/holistic_database}"
+      USE_CELERY_WORKER: "${USE_CELERY_WORKER:-true}"
+      SERVICE_TYPE: app
     volumes:
       - ./backend:/home/app:z
       - nas_datasets:/home/app/media/datasets
     command: >
       /bin/sh -c "
         uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app
+      "
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: always
+    depends_on:
+      database:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      geoserver:
+        condition: service_started
+
+  celery_worker:
+    image: backend:latest
+    env_file:
+      - ./backend/.env
+    environment:
+      NAS_SHARE: "${NAS_SHARE:-//iit_bhu.local/holistic_database}"
+      USE_CELERY_WORKER: "true"
+      SERVICE_TYPE: celery
+    volumes:
+      - ./backend:/home/app:z
+      - nas_datasets:/home/app/media/datasets
+    command: >
+      /bin/sh -c "
+        celery -A app.celery_app:celery_app worker --loglevel=info --concurrency=2
       "
     restart: always
     depends_on:
@@ -46,7 +74,7 @@ services:
         condition: service_started
 
   database:
-    image: postgres:16
+    image: ${POSTGRES_IMAGE:-postgres:16}
     ports:
       - "5450:5432"
     env_file:
@@ -65,6 +93,11 @@ services:
     image: redis:7.4
     ports:
       - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     restart: always
     volumes:
       - redis_data:/data
@@ -81,7 +114,7 @@ services:
     environment:
       ENABLE_CORS: "true"
       CORS_ENABLED: "true"
-      CORS_ALLOWED_ORIGINS: http://localhost:3000,https://*.slcrdss.in,https://*.slcrdss.xyz,https://*.trycloudflare.com,https://holistic-ideum.vercel.app,https://*.vercel.app
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3002,https://*.slcrdss.in,https://slcrdss.in,https://*.slcrdss.xyz,https://*.trycloudflare.com
       CORS_ALLOWED_METHODS: GET,POST,PUT,DELETE,HEAD,OPTIONS
       CORS_ALLOWED_HEADERS: "*"
       TOMCAT_EXTRAS: "true"
@@ -91,12 +124,93 @@ services:
       GEOSERVER_DATA_DIR: /opt/geoserver/data_dir
     restart: always
 
+  prometheus:
+    profiles: ["observability", "prod"]
+    image: prom/prometheus:latest
+    ports:
+      - "9092:9090"
+    volumes:
+      - ./ops/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    restart: always
+    depends_on:
+      - backend
+
+  grafana:
+    profiles: ["observability", "prod"]
+    image: grafana/grafana-oss:latest
+    ports:
+      - "3030:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-slcr-grafana}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    restart: always
+    depends_on:
+      - prometheus
+
+  minio:
+    profiles: ["cloudnative"]
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    ports:
+      - "9002:9000"
+      - "9003:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-slcradmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-slcrminiopass}
+    volumes:
+      - minio_data:/data
+    restart: always
+
+  titiler:
+    profiles: ["cloudnative"]
+    image: ghcr.io/developmentseed/titiler:latest
+    ports:
+      - "8082:80"
+    environment:
+      GDAL_DISABLE_READDIR_ON_OPEN: EMPTY_DIR
+      CPL_VSIL_CURL_ALLOWED_EXTENSIONS: .tif,.TIF,.tiff
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-slcradmin}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-slcrminiopass}
+      AWS_S3_ENDPOINT: minio:9000
+      AWS_HTTPS: "NO"
+      AWS_VIRTUAL_HOSTING: "FALSE"
+    restart: always
+    depends_on:
+      - minio
+
+  martin:
+    profiles: ["cloudnative"]
+    image: ghcr.io/maplibre/martin:latest
+    ports:
+      - "3005:3000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-admin}:${POSTGRES_PASSWORD:-password}@database:5432/${POSTGRES_DB:-slcr}
+    restart: always
+    depends_on:
+      database:
+        condition: service_healthy
+
+  keycloak:
+    profiles: ["sso"]
+    image: quay.io/keycloak/keycloak:26.0
+    command: start-dev
+    ports:
+      - "8085:8080"
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-slcrkeycloak}
+    restart: always
+
   # Named Cloudflare tunnel "holistic" (ID 836f4cbc-e3d6-4bc6-aeb9-2202a8b8540c).
   # Routing (public hostnames) is managed in the Cloudflare dashboard:
   #   Networking > Tunnels > holistic > Published application routes
   #     <host>  path ^/geoserver(/.*)?$  ->  http://geoserver:8080
-  #     <host>  (catch-all)              ->  http://backend:8000
-  # Put the token in ./.env (gitignored):  TUNNEL_TOKEN=eyJ...
+  #     <host>  (catch-all)              ->  http://backend:8000 (or http://frontend:3000)
   cloudflared:
     image: cloudflare/cloudflared:latest
     command: tunnel --no-autoupdate run
@@ -111,6 +225,9 @@ volumes:
   postgres_data:
   geoserver_data:
   redis_data:
+  prometheus_data:
+  grafana_data:
+  minio_data:
   nas_datasets:
     driver: local
     driver_opts:

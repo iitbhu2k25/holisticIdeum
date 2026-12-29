@@ -56,6 +56,18 @@ class Settings(BaseSettings):
     VERIFY_URL:str
     ADMIN_EMAIL:str
     DOMAIN:str
+    ENVIRONMENT: str = "development"
+    SENTRY_DSN: str = ""
+    COOKIE_DOMAIN: str = ""
+    COOKIE_SECURE: bool = False
+    USE_CELERY_WORKER: bool = False
+    OBJECT_STORAGE_ENDPOINT: str = ""
+    OBJECT_STORAGE_ACCESS_KEY: str = ""
+    OBJECT_STORAGE_SECRET_KEY: str = ""
+    OBJECT_STORAGE_BUCKET: str = "slcr-datasets"
+    OBJECT_STORAGE_SECURE: bool = False
+    TITILER_URL: str = ""
+    MARTIN_URL: str = ""
     DATABSE_URL:AnyHttpUrl = Field(get_db_url(
         drivername="postgresql+psycopg2",
         username=config("POSTGRES_USER"),

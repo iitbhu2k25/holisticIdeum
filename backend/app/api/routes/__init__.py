@@ -4,9 +4,14 @@ from app.api.routes.holistic import router as holistic
 from app.api.routes.assivardash import router as assivardash
 from app.api.routes.auth import router as auth
 from app.api.routes.datasets import router as datasets
+from app.api.routes.health import router as health
+from app.api.routes.sync import router as sync
 
 # mounted under /api
 app_router = APIRouter()
+
+app_router.include_router(health, tags=["Health & Audit"])
+app_router.include_router(sync, tags=["Sync"])
 
 app_router.include_router(
     stp_operation,

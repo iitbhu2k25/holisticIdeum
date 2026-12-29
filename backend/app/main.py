@@ -3,6 +3,7 @@ import asyncio
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+import sentry_sdk
 from app.api.routes import app_router, root_router
 from app.api.exception.exceptions import JsonError
 from prometheus_fastapi_instrumentator import Instrumentator
@@ -16,6 +17,15 @@ from app.api.service.datasets.dataset_service import Dataset_service
 
 from app.conf.logging import logger
 
+_settings = Settings()
+if _settings.SENTRY_DSN:
+    sentry_sdk.init(
+        dsn=_settings.SENTRY_DSN,
+        environment=_settings.ENVIRONMENT,
+        traces_sample_rate=0.1,
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting application...")
@@ -28,7 +38,7 @@ async def lifespan(app: FastAPI):
     # migrations and logins are run by start.sh, not on startup
     with celery_session() as db:
         Dataset_service.ensure_schema(db)
-        interrupted = Dataset_service.mark_interrupted(db)
+        interrupted = 0 if _settings.USE_CELERY_WORKER else Dataset_service.mark_interrupted(db)
     if interrupted:
         logger.warning("Marked %s interrupted dataset uploads as failed", interrupted)
     
@@ -59,7 +69,7 @@ app.add_middleware(
         "https://holistic.slcrdss.in",
         Settings().DOMAIN,
     ],
-    allow_origin_regex=r"^https://(.*\.trycloudflare\.com|.*\.vercel\.app)$",
+    allow_origin_regex=r"^https://(.*\.slcrdss\.in|.*\.trycloudflare\.com|.*\.vercel\.app)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

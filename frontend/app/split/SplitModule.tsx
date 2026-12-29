@@ -20,6 +20,13 @@ import type { DrawMode, DrawnShape } from "../shared/map/DrawLayer";
 import type { MapControls } from "../shared/map/MapShell";
 import { withDrawnArea } from "../shared/drawnArea";
 import { BACKEND_URL } from "../shared/config";
+import {
+  broadcastWorkspaceEvent,
+  connectSyncRoom,
+  getTabId,
+  subscribeWorkspaceEvents,
+  type SyncMessage,
+} from "../shared/sync/crossTabSync";
 
 const ItemLayer = dynamic(() => import("../database/components/MapLayers").then((m) => m.ItemLayer), { ssr: false });
 const AdminMap = dynamic(
@@ -307,6 +314,50 @@ export default function SplitModule() {
   });
 
   const mountedRef = useRef(false);
+  const applyingRemoteSyncRef = useRef(false);
+  const roomSyncRef = useRef<ReturnType<typeof connectSyncRoom> | null>(null);
+
+  useEffect(() => {
+    const applySync = (msg: SyncMessage) => {
+      if (msg.type !== "SPLIT_STATE_SYNC") return;
+      applyingRemoteSyncRef.current = true;
+      setSelectedZones((prev) =>
+        JSON.stringify(prev) === JSON.stringify(msg.selectedZones) ? prev : msg.selectedZones,
+      );
+      setVisibleDataKeys((prev) =>
+        JSON.stringify(prev) === JSON.stringify(msg.visibleDataKeys) ? prev : msg.visibleDataKeys,
+      );
+      setClipMode((prev) => (prev === msg.clipMode ? prev : msg.clipMode));
+      setTimeout(() => {
+        applyingRemoteSyncRef.current = false;
+      }, 0);
+    };
+
+    const unsubTab = subscribeWorkspaceEvents(applySync);
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const roomId = params?.get("syncRoom") || "";
+    const wsRoom = roomId ? connectSyncRoom(roomId, applySync) : null;
+    roomSyncRef.current = wsRoom;
+
+    return () => {
+      unsubTab();
+      wsRoom?.close();
+      roomSyncRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!mountedRef.current || applyingRemoteSyncRef.current) return;
+    const payload: SyncMessage = {
+      type: "SPLIT_STATE_SYNC",
+      sourceId: getTabId(),
+      selectedZones,
+      visibleDataKeys,
+      clipMode,
+    };
+    broadcastWorkspaceEvent(payload);
+    roomSyncRef.current?.send(payload);
+  }, [selectedZones, visibleDataKeys, clipMode]);
 
   async function pushSession() {
     if (saveTimer.current) clearTimeout(saveTimer.current);

@@ -12,6 +12,7 @@ from app.api.service.auth.auth_service import optional_user_dependency, superuse
 from app.api.service.datasets import exports
 from app.api.service.datasets.dataset_service import Dataset_service, dataset_out
 from app.database.config.dependency import db_dependency
+from app.tasks.dataset_tasks import dispatch_dataset_processing
 
 # Browsing, map loading and clipping are public; only changing data needs a superuser.
 router = APIRouter()
@@ -72,7 +73,7 @@ def upload_dataset(
     Geo formats become map layers; other files (PDF, Word, images, ...) are kept for preview / download."""
     upload_files = [f for f in files if f is not None] + ([file] if file is not None else [])
     ds = Dataset_service.upload(db, user, upload_files, category, criterion, title, join_field, uploader_name, description)
-    background.add_task(Dataset_service.process, ds.id)
+    dispatch_dataset_processing(ds.id, background)
     return dataset_out(ds)
 
 # ---- pre-existing layers on GeoServer (declared before /{dataset_id} so the paths don't collide) ----
@@ -108,7 +109,7 @@ def update_dataset(db: db_dependency, user: superuser_dependency, dataset_id: in
 @router.post("/{dataset_id}/retry", status_code=status.HTTP_202_ACCEPTED)
 def retry_dataset(db: db_dependency, user: superuser_dependency, background: BackgroundTasks, dataset_id: int):
     ds = Dataset_service.retry(db, dataset_id)
-    background.add_task(Dataset_service.process, ds.id)
+    dispatch_dataset_processing(ds.id, background)
     return dataset_out(ds)
 
 @router.delete("/{dataset_id}")
@@ -132,6 +133,14 @@ def dataset_features(
 @router.get("/{dataset_id}/rows")
 def dataset_rows(db: db_dependency, dataset_id: int, offset: int = 0, limit: int = 100):
     return Dataset_service.rows(db, dataset_id, max(0, offset), limit)
+
+@router.get("/{dataset_id}/summary")
+def dataset_summary(db: db_dependency, dataset_id: int):
+    return Dataset_service.summary(db, dataset_id)
+
+@router.get("/{dataset_id}/tilejson")
+def dataset_tilejson(db: db_dependency, dataset_id: int):
+    return Dataset_service.tilejson(db, dataset_id)
 
 @router.get("/{dataset_id}/file")
 def dataset_file(db: db_dependency, background: BackgroundTasks, dataset_id: int, download: bool = False):

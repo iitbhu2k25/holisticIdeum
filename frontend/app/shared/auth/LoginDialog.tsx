@@ -3,6 +3,7 @@
 import { useCallback, useRef, useState } from "react";
 import { Loader2, Lock, X } from "lucide-react";
 import { getUser, login } from "./authClient";
+import { notify } from "../notifications/notify";
 
 /**
  * In-page sign-in, so work on an open page (e.g. an unsaved Split session) is not lost.
@@ -44,10 +45,16 @@ function LoginDialog({ reason, onDone }: { reason: string; onDone: (ok: boolean)
     setBusy(true);
     setError("");
     try {
-      await login(email, password);
+      const user = await login(email, password);
+      notify.success(
+        user?.full_name ? `Welcome back, ${user.full_name}!` : "Signed in successfully.",
+        { title: "Login successful" },
+      );
       onDone(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Login failed");
+      const msg = err instanceof Error ? err.message : "Login failed";
+      setError(msg);
+      notify.error(msg, { title: "Login failed" });
       setBusy(false);
     }
   };

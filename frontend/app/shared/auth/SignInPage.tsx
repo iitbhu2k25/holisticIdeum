@@ -4,6 +4,7 @@ import { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, KeyRound, Loader2, Lock, Mail, ShieldCheck, UserRound, Waves } from "lucide-react";
 import { forgotPassword, login, registerAccount, resetPassword } from "./authClient";
+import { notify } from "../notifications/notify";
 
 type Props = {
   portal: "user" | "admin";
@@ -58,10 +59,16 @@ function SignInForm({ portal, title, subtitle, defaultNext, note }: Props) {
     setError("");
     setNotice("");
     try {
-      await login(email, password, portal);
+      const user = await login(email, password, portal);
+      notify.success(
+        user?.full_name ? `Welcome back, ${user.full_name}!` : "Signed in successfully.",
+        { title: "Login successful", persist: true },
+      );
       redirectAfterLogin();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Login failed");
+      const msg = err instanceof Error ? err.message : "Login failed";
+      setError(msg);
+      notify.error(msg, { title: "Login failed" });
       setBusy(false);
     }
   };
@@ -69,11 +76,15 @@ function SignInForm({ portal, title, subtitle, defaultNext, note }: Props) {
   const submitRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     if (password.length < 8) {
-      setError("Password must be at least 8 characters");
+      const msg = "Password must be at least 8 characters";
+      setError(msg);
+      notify.error(msg);
       return;
     }
     if (password !== confirmPassword) {
-      setError("Passwords do not match");
+      const msg = "Passwords do not match";
+      setError(msg);
+      notify.error(msg);
       return;
     }
     setBusy(true);
@@ -82,15 +93,22 @@ function SignInForm({ portal, title, subtitle, defaultNext, note }: Props) {
     try {
       const res = await registerAccount(email, password, fullName.trim(), portal);
       if (res.approved) {
+        notify.success(res.message || "Account created successfully.", {
+          title: "Registration successful",
+          persist: true,
+        });
         redirectAfterLogin();
         return;
       }
       setNotice(res.message);
+      notify.info(res.message, { title: "Registration submitted" });
       setPassword("");
       setConfirmPassword("");
       setBusy(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Registration failed");
+      const msg = err instanceof Error ? err.message : "Registration failed";
+      setError(msg);
+      notify.error(msg, { title: "Registration failed" });
       setBusy(false);
     }
   };
@@ -105,14 +123,19 @@ function SignInForm({ portal, title, subtitle, defaultNext, note }: Props) {
         const msg = await forgotPassword(email, portal);
         setCodeSent(true);
         setNotice(msg);
+        notify.success(msg, { title: "Reset code sent" });
       } else {
         if (password.length < 8) {
-          setError("New password must be at least 8 characters");
+          const msg = "New password must be at least 8 characters";
+          setError(msg);
+          notify.error(msg);
           setBusy(false);
           return;
         }
         if (password !== confirmPassword) {
-          setError("Passwords do not match");
+          const msg = "Passwords do not match";
+          setError(msg);
+          notify.error(msg);
           setBusy(false);
           return;
         }
@@ -123,9 +146,12 @@ function SignInForm({ portal, title, subtitle, defaultNext, note }: Props) {
         setPassword("");
         setConfirmPassword("");
         setNotice(msg);
+        notify.success(msg, { title: "Password updated" });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Request failed");
+      const msg = err instanceof Error ? err.message : "Request failed";
+      setError(msg);
+      notify.error(msg);
     } finally {
       setBusy(false);
     }

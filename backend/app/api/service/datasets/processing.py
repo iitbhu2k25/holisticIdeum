@@ -15,7 +15,7 @@ from rasterio.shutil import copy as rio_copy
 from rasterio.warp import transform_bounds
 from shapely.geometry import shape
 
-from app.api.service.datasets import geoserver_publish
+from app.api.service.datasets import geoserver_publish, object_storage
 from app.api.service.holistic.geo_utils import fetch_area_geojson, _guess_zone_field, normalize_zone_value
 from app.conf.logging import logger
 from app.database.config.session import SessionLocal
@@ -298,6 +298,11 @@ def process_dataset(dataset_id: int) -> None:
         workdir = Path(ds.source_path).parent
         try:
             PROCESSORS.get(ds.source_format, process_file)(ds, workdir)
+            if ds.file_path and Path(ds.file_path).is_file():
+                key = object_storage.object_key(ds.id, ds.category, Path(ds.file_path).name)
+                mirror = object_storage.mirror_file(Path(ds.file_path), key)
+                if mirror.get("mirrored"):
+                    ds.info = {**(ds.info or {}), "object_storage": mirror}
             ds.status = STATUS_READY
             ds.error = None
         except Exception as exc:

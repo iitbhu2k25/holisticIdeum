@@ -4,13 +4,14 @@ import secrets
 from typing import Annotated
 
 import bcrypt
-from fastapi import Depends
+from fastapi import Depends, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi_mail import FastMail, MessageSchema, MessageType
 import jwt
 from sqlalchemy.orm import Session
 
 from app.api.exception.exceptions import JsonError
+from app.api.service.audit_service import Audit_service
 from app.conf.logging import logger
 from app.conf.settings import Settings
 from app.database.config.dependency import db_dependency
@@ -22,8 +23,54 @@ bearer = HTTPBearer(auto_error=False)
 
 ACCESS = "access"
 REFRESH = "refresh"
+ACCESS_COOKIE = "dss_access_token"
+REFRESH_COOKIE = "dss_refresh_token"
+ROLE_COOKIE = "dss_role"
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 RESET_TTL_MINUTES = 15
+
+
+def set_auth_cookies(response: Response, tokens: dict) -> None:
+    """Attach HttpOnly session cookies (plus readable dss_role for Next.js middleware)."""
+    s = Settings()
+    domain = s.COOKIE_DOMAIN.strip() or None
+    secure = bool(s.COOKIE_SECURE or s.ENVIRONMENT == "production")
+    common = {"httponly": True, "samesite": "lax", "secure": secure}
+    if domain:
+        common["domain"] = domain
+    response.set_cookie(
+        key=ACCESS_COOKIE,
+        value=tokens["access_token"],
+        max_age=s.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        path="/",
+        **common,
+    )
+    response.set_cookie(
+        key=REFRESH_COOKIE,
+        value=tokens["refresh_token"],
+        max_age=s.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        path="/api/auth",
+        **common,
+    )
+    role_kwargs = {"httponly": False, "samesite": "lax", "secure": secure, "path": "/"}
+    if domain:
+        role_kwargs["domain"] = domain
+    response.set_cookie(
+        key=ROLE_COOKIE,
+        value=tokens["user"]["role"],
+        max_age=s.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        **role_kwargs,
+    )
+
+
+def clear_auth_cookies(response: Response) -> None:
+    """Remove auth cookies across paths and configured cookie domain."""
+    s = Settings()
+    domain = s.COOKIE_DOMAIN.strip() or None
+    kwargs = {"domain": domain} if domain else {}
+    response.delete_cookie(key=ACCESS_COOKIE, path="/", **kwargs)
+    response.delete_cookie(key=REFRESH_COOKIE, path="/api/auth", **kwargs)
+    response.delete_cookie(key=ROLE_COOKIE, path="/", **kwargs)
 
 
 def hash_password(password: str) -> str:
@@ -97,6 +144,7 @@ class Auth_service:
         db.commit()
         from app.api.service.auth.user_sync import upsert_user_in_csv
         upsert_user_in_csv(email=user.email, role=user.role, full_name=user.full_name, active=True)
+        Audit_service.record(db, action="auth_login", user=user, detail={"portal": portal})
         return Auth_service.tokens(user)
 
     def register(db: Session, email: str, password: str, full_name: str | None, portal: str = "user") -> dict:
@@ -126,6 +174,12 @@ class Auth_service:
 
         from app.api.service.auth.user_sync import upsert_user_in_csv
         upsert_user_in_csv(email=norm_email, password=password, role=role, full_name=clean_name, active=active)
+        Audit_service.record(
+            db,
+            action="auth_register",
+            user=user,
+            detail={"portal": portal, "pending_approval": not active},
+        )
 
         if is_admin:
             return {
@@ -202,6 +256,7 @@ class Auth_service:
             full_name=user.full_name,
             active=user.is_active,
         )
+        Audit_service.record(db, action="auth_password_reset", user=user, detail={"portal": portal})
         return {"ok": True, "message": "Password updated successfully. You can now sign in."}
 
     def refresh(db: Session, refresh_token: str) -> dict:
@@ -209,18 +264,35 @@ class Auth_service:
         return Auth_service.tokens(_active_user(db, payload["sub"]))
 
 
-def get_current_user(db: db_dependency, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> User:
-    if credentials is None:
+def _extract_access_token(request: Request, credentials: HTTPAuthorizationCredentials | None) -> str | None:
+    if credentials is not None and credentials.credentials:
+        return credentials.credentials
+    return request.cookies.get(ACCESS_COOKIE) or None
+
+
+def get_current_user(
+    request: Request,
+    db: db_dependency,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+) -> User:
+    token = _extract_access_token(request, credentials)
+    if not token:
         raise JsonError(401, detail="Not authenticated")
-    payload = _decode(credentials.credentials, ACCESS)
+    payload = _decode(token, ACCESS)
     return _active_user(db, payload["sub"])
 
 
-def get_optional_user(db: db_dependency, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> User | None:
+def get_optional_user(
+    request: Request,
+    db: db_dependency,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+) -> User | None:
     """For public endpoints that behave a little differently for a signed-in user; a bad token is still an error."""
-    if credentials is None:
+    token = _extract_access_token(request, credentials)
+    if not token:
         return None
-    return get_current_user(db, credentials)
+    payload = _decode(token, ACCESS)
+    return _active_user(db, payload["sub"])
 
 
 def get_superuser(user: User = Depends(get_current_user)) -> User:

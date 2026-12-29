@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { Mail, Phone, MapPin, Send } from 'lucide-react';
+import { notify } from '@/app/shared/notifications/notify';
 
 const ContactPage = () => {
     const [formData, setFormData] = useState({
@@ -19,7 +20,7 @@ const ContactPage = () => {
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         // In a real app, you would send this to an API
-        alert('Thank you for contacting us! We will get back to you soon.');
+        notify.success('Thank you for contacting us! We will get back to you soon.', { title: 'Message sent' });
         setFormData({ name: '', email: '', subject: '', message: '' });
     };
 

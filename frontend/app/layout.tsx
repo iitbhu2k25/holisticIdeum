@@ -7,6 +7,7 @@ import Footer from './components/Footer';
 import TopHeader from './components/tophead';
 import ClientWrapper from './components/ClientWrapper';
 import HideForSuperuser from './components/HideForSuperuser';
+import GlobalNotification from './components/GlobalNotification';
 
 interface RootLayoutProps {
   children: ReactNode;
@@ -33,6 +34,7 @@ export default function RootLayout({ children }: RootLayoutProps) {
             <Footer />
           </HideForSuperuser>
         </div>
+        <GlobalNotification />
       </body>
     </html>
   );

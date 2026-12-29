@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { BACKEND_URL } from '@/app/shared/config';
+import { notify } from '@/app/shared/notifications/notify';
 
 interface LoginFormData {
   username: string;
@@ -100,6 +101,7 @@ export default function Login({ onLoginSuccess }: LoginProps) {
         setCookie('isAuthenticated', 'true', 1);
         
         console.log('✅ AUTH DATA STORED SUCCESSFULLY');
+        notify.success(data.message || 'Signed in successfully.', { title: 'Login successful' });
         
         // Call parent success handler
         if (onLoginSuccess) {
@@ -112,10 +114,12 @@ export default function Login({ onLoginSuccess }: LoginProps) {
       } else {
         console.log('❌ LOGIN FAILED:', data.error);
         setError(data.error || 'Login failed');
+        notify.error(data.error || 'Login failed', { title: 'Login failed' });
       }
     } catch (err) {
       console.error('❌ LOGIN ERROR:', err);
       setError('Network error - Please check your connection');
+      notify.error('Network error - Please check your connection', { title: 'Network error' });
     } finally {
       setIsLoading(false);
     }

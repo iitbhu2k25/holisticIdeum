@@ -1,0 +1,24 @@
+# Production override:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod up -d --build
+services:
+  frontend:
+    ports:
+      - "3000:3000"
+
+  backend:
+    environment:
+      ENVIRONMENT: production
+      COOKIE_SECURE: "true"
+      COOKIE_DOMAIN: "${COOKIE_DOMAIN:-.slcrdss.in}"
+      USE_CELERY_WORKER: "true"
+      SERVICE_TYPE: app
+    command: >
+      /bin/sh -c "
+        gunicorn app.main:app
+        -k uvicorn.workers.UvicornWorker
+        --workers ${WEB_CONCURRENCY:-4}
+        --bind 0.0.0.0:8000
+        --timeout 120
+        --graceful-timeout 30
+        --access-logfile -
+      "

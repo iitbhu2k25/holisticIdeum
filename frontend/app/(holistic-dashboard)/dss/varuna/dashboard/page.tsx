@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { usePathname } from 'next/navigation'; // ✅ Ensure this is available with App Router
 import VarunaMap from './varunamap'; // ✅ Import VarunaMap
 import { BACKEND_URL } from '@/app/shared/config';
+import { notify } from '@/app/shared/notifications/notify';
 // Interfaces
 interface Alert {
   type: string;
@@ -256,7 +257,7 @@ export default function VarunaRiverDashboard() {
   const pathname = usePathname(); // ✅ Using App Router hook
   // ✅ NEW: Map notification handler
   const showNotification = (title: string, message: string, type: 'success' | 'error' | 'info' = 'info') => {
-    console.log(`${type.toUpperCase()}: ${title} - ${message}`);
+    notify.show(message, type, { title });
   };
   // Calculate Pollution Load Index
   const calculatePollutionLoadIndex = (data: DrainRecord): { score: number; level: string; location: string } => {

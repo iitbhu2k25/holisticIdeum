@@ -23,10 +23,12 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.api.exception.exceptions import JsonError
-from app.api.service.datasets import catalog, exports, geoserver_publish
+from app.api.service.audit_service import Audit_service
+from app.api.service.datasets import catalog, exports, geoserver_publish, object_storage
 from app.api.service.datasets.processing import VECTOR_LAYER, process_dataset
 from app.api.service.holistic.geo_utils import DRAWN_PREFIX, MEDIA_DIR, reproject_geometries, resolve_zone_geometries
-from app.database.models import Dataset, User
+from app.conf.settings import Settings
+from app.database.models import AuditLog, Dataset, User
 from app.database.models.model_dataset import (
     CATEGORIES, KIND_RASTER, KIND_VECTOR, KIND_TABLE, KIND_FILE, STATUS_PROCESSING, STATUS_READY, STATUS_FAILED,
 )
@@ -188,7 +190,12 @@ class Dataset_service:
     def nas_status() -> dict:
         """Check whether the datasets folder is actively mounted on the expected CIFS NAS share and writable."""
         target = MEDIA_DIR / "datasets"
-        target_str = str(target.resolve()) if target.exists() else str(target)
+        probe_err = None
+        try:
+            target_str = str(target.resolve()) if target.exists() else str(target)
+        except OSError as exc:
+            target_str = str(target)
+            probe_err = str(exc)
         expected_share = (os.environ.get("NAS_SHARE") or "//iit_bhu.local/holistic_database").strip().strip('"').strip("'")
         expected_tail = expected_share.rstrip("/").split("/")[-1].lower()
 
@@ -217,17 +224,17 @@ class Dataset_service:
         writable = False
         free_bytes = None
         total_bytes = None
-        probe_err = None
 
-        if is_cifs and share_matches and is_rw and target.exists():
+        if is_cifs and share_matches and is_rw and probe_err is None:
             probe = target / f".nas_probe_{uuid.uuid4().hex}"
             try:
-                probe.write_bytes(b"ok")
-                probe.unlink(missing_ok=True)
-                writable = True
-                st = os.statvfs(target)
-                free_bytes = st.f_bavail * st.f_frsize
-                total_bytes = st.f_blocks * st.f_frsize
+                if target.exists():
+                    probe.write_bytes(b"ok")
+                    probe.unlink(missing_ok=True)
+                    writable = True
+                    st = os.statvfs(target)
+                    free_bytes = st.f_bavail * st.f_frsize
+                    total_bytes = st.f_blocks * st.f_frsize
             except OSError as exc:
                 probe_err = str(exc)
                 try:
@@ -434,6 +441,14 @@ class Dataset_service:
             ds.source_path = str(primary_dest or (workdir / primary_filename))
             db.commit()
             db.refresh(ds)
+            Audit_service.record(
+                db,
+                action="dataset_upload",
+                user=user,
+                target_type="dataset",
+                target_id=ds.id,
+                detail={"title": ds.title, "category": ds.category, "kind": ds.kind, "size_bytes": ds.size_bytes},
+            )
             return ds
         finally:
             shutil.rmtree(batch_dir, ignore_errors=True)
@@ -525,14 +540,25 @@ class Dataset_service:
                             break
                     except OSError:
                         break
+        deleted_title = ds.title
+        deleted_category = ds.category
         db.delete(ds)
         db.commit()
+        Audit_service.record(
+            db,
+            action="dataset_delete",
+            user=user,
+            target_type="dataset",
+            target_id=dataset_id,
+            detail={"title": deleted_title, "category": deleted_category},
+        )
         return {"ok": True}
 
     def ensure_schema(db: Session) -> None:
         """Columns added after the table was first created; start.sh's autogenerate also adds them."""
         from sqlalchemy import text
         try:
+            AuditLog.__table__.create(bind=db.get_bind(), checkfirst=True)
             db.execute(text("ALTER TABLE datasets ADD COLUMN IF NOT EXISTS uploader_name VARCHAR(255)"))
             db.execute(text("ALTER TABLE datasets ADD COLUMN IF NOT EXISTS description TEXT"))
             db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_code_hash VARCHAR(255)"))
@@ -584,6 +610,86 @@ class Dataset_service:
             raise JsonError(400, detail="Raster datasets have no rows")
         records = [{k: _json_value(v) for k, v in rec.items()} for rec in df.to_dict(orient="records")]
         return {"columns": list(df.columns), "rows": records, "offset": offset, "total": ds.feature_count}
+
+    def summary(db: Session, dataset_id: int) -> dict:
+        """Column schema & summary statistics (DuckDB-accelerated on tables when available)."""
+        ds = _ready(db, dataset_id)
+        if ds.kind == KIND_RASTER:
+            return {"dataset_id": ds.id, "kind": ds.kind, "bbox": ds.bbox, "info": ds.info or {}}
+        if ds.kind not in (KIND_VECTOR, KIND_TABLE):
+            return {"dataset_id": ds.id, "kind": ds.kind, "info": ds.info or {}}
+
+        engine_used = "pandas"
+        if ds.kind == KIND_TABLE:
+            try:
+                import duckdb
+                con = duckdb.connect(":memory:")
+                df = con.execute("SELECT * FROM read_csv_auto(?) LIMIT 10000", [str(ds.file_path)]).df()
+                engine_used = "duckdb"
+            except ImportError:
+                df = pd.read_csv(ds.file_path, nrows=10000, low_memory=False)
+        else:
+            df = gpd.read_file(ds.file_path, layer=VECTOR_LAYER, max_features=10000, read_geometry=False, engine="pyogrio")
+
+        columns_summary = []
+        for col in df.columns:
+            series = df[col]
+            col_info: dict = {
+                "name": str(col),
+                "dtype": str(series.dtype),
+                "null_count": int(series.isna().sum()),
+            }
+            if pd.api.types.is_numeric_dtype(series):
+                clean = series.dropna()
+                if len(clean):
+                    col_info["min"] = _json_value(clean.min())
+                    col_info["max"] = _json_value(clean.max())
+                    col_info["mean"] = _json_value(clean.mean())
+            columns_summary.append(col_info)
+
+        return {
+            "dataset_id": ds.id,
+            "kind": ds.kind,
+            "engine": engine_used,
+            "row_count": ds.feature_count or int(len(df)),
+            "bbox": ds.bbox,
+            "columns": columns_summary,
+        }
+
+    def tilejson(db: Session, dataset_id: int) -> dict:
+        """TileJSON 3.0.0 metadata for TiTiler (COG), Martin (MVT), or GeoServer/API fallback."""
+        ds = _ready(db, dataset_id)
+        settings = Settings()
+        s3_uri = (ds.info or {}).get("object_storage", {}).get("s3_uri")
+        bounds = ds.bbox or [68.0, 6.0, 98.0, 38.0]
+        base = {
+            "tilejson": "3.0.0",
+            "id": str(ds.id),
+            "name": ds.title,
+            "bounds": bounds,
+            "minzoom": 0,
+            "maxzoom": 18,
+            "geoserver_layer": ds.geoserver_layer,
+            "object_storage_uri": s3_uri,
+        }
+        if ds.kind == KIND_RASTER and settings.TITILER_URL.strip() and s3_uri:
+            titiler = settings.TITILER_URL.rstrip("/")
+            base["provider"] = "titiler"
+            base["tiles"] = [f"{titiler}/cog/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}.png?url={s3_uri}"]
+        elif ds.kind == KIND_VECTOR and settings.MARTIN_URL.strip():
+            martin = settings.MARTIN_URL.rstrip("/")
+            base["provider"] = "martin"
+            base["tiles"] = [f"{martin}/ds_{ds.id}/{{z}}/{{x}}/{{y}}"]
+        elif ds.geoserver_layer:
+            gs = settings.GEOSERVER_EX_URL.rstrip("/")
+            base["provider"] = "geoserver_wms"
+            base["tiles"] = [
+                f"{gs}/wms?service=WMS&request=GetMap&layers={ds.geoserver_layer}&bbox={{bbox-epsg-3857}}&width=256&height=256&srs=EPSG:3857&format=image/png&transparent=true"
+            ]
+        else:
+            base["provider"] = "api"
+            base["tiles"] = []
+        return base
 
     def clip(db: Session, dataset_id: int, selected_zones: Sequence[str] | None, polygon: dict | None):
         ds = _ready(db, dataset_id)

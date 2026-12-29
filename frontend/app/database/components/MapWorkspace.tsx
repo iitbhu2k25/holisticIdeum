@@ -12,6 +12,7 @@ import type { ViewStatus } from "../../shared/map/DatasetLayer";
 import { exportMapPdf } from "../../shared/map/exportMapPdf";
 import { useLocationSelection } from "../../shared/hooks/useLocationSelection";
 import { withDrawnArea } from "../../shared/drawnArea";
+import { notify } from "../../shared/notifications/notify";
 import type { BasemapType } from "../../shared/types";
 import { browseCategoryLabel, canMap, KIND_LABEL, matchesSearch, sortByTitle, type DbItem } from "../items";
 import { ItemLayer, ZonesLayer } from "./MapLayers";
@@ -171,8 +172,11 @@ export default function MapWorkspace({
         clipLabel,
       });
       setPdfOpen(false);
+      notify.success("Map exported as PDF.", { title: "Export complete" });
     } catch (e) {
-      alert(e instanceof Error ? `Could not export the map: ${e.message}` : "Could not export the map");
+      notify.error(e instanceof Error ? `Could not export the map: ${e.message}` : "Could not export the map", {
+        title: "Export failed",
+      });
     } finally {
       setPdfBusy(false);
     }

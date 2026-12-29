@@ -2,18 +2,8 @@
 
 import Link from 'next/link';
 import {
-  Activity, ArrowRight, Database, Droplets, Factory, Layers, MapPin, MousePointerClick, Save, Waves,
+  Activity, ArrowRight, Database, Droplets, Factory, MapPin, Waves,
 } from 'lucide-react';
-import { DATASET_CATEGORIES } from '../../shared/config';
-
-const PILLARS: Record<string, { text: string; href: string }> = {
-  aviral: { text: 'River flow, rainfall, groundwater recharge and terrain.', href: '/aviral-ganga/river-discharge-assessment' },
-  nirmal: { text: 'Water quality, sewage load, STPs and industrial discharge.', href: '/nirmal-ganga/river-water-quality' },
-  jan: { text: 'Population, gram panchayats and community participation.', href: '/jan-ganga/social-attachment-and-impact' },
-  arth: { text: 'Agriculture, irrigation, tourism and river economy.', href: '/arth-ganga/river-based-economic-linkages' },
-  gyan: { text: 'Baseline data, remote sensing, models and monitoring.', href: '/gyan-ganga/river-vulnerability-and-interventions' },
-  jeevant: { text: 'Wetlands, riparian buffers and biodiversity.', href: '/jeevant-ganga/biodiversity-ecological-indicators' },
-};
 
 const DATA_LINKS = [
   { title: 'River stretches', icon: Waves, href: '/nirmal-ganga/river-stretches-information', image: '/river1.png' },
@@ -22,12 +12,6 @@ const DATA_LINKS = [
   { title: 'Sewage load', icon: MapPin, href: '/nirmal-ganga/sewage-load-estimation', image: '/river2.png' },
   { title: 'STP status', icon: Factory, href: '/nirmal-ganga/stp-status-and-sewage-gap', image: '/image_9.jpeg' },
   { title: 'Dashboard', icon: Database, href: '/dashboard', image: '/dash.png' },
-];
-
-const STEPS = [
-  { icon: MousePointerClick, title: 'Pick your area', text: 'Select zones, or draw a polygon on the map.' },
-  { icon: Layers, title: 'Add data', text: 'Choose criteria and uploaded datasets; everything is clipped to your area.' },
-  { icon: Save, title: 'Save & export', text: 'Save your analysis and sign in to keep your sessions.' },
 ];
 
 export default function HomePage() {
@@ -50,53 +34,6 @@ export default function HomePage() {
               Open Holistic module <ArrowRight className="h-4 w-4" />
             </Link>
           </div>
-        </div>
-      </section>
-
-      {/* ── six pillars ── */}
-      <section className="mx-auto max-w-6xl px-6 py-16">
-        <div className="mb-8 max-w-2xl">
-          <h2 className="text-2xl font-bold text-slate-900 md:text-3xl">Six pillars, one river</h2>
-          <p className="mt-2 text-slate-600">Each pillar has its own criteria and data. Open one to explore, or bring them together in the Holistic module.</p>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {DATASET_CATEGORIES.filter((c) => PILLARS[c.key]).map((c) => (
-            <Link
-              key={c.key}
-              href={PILLARS[c.key].href}
-              className="group flex items-start gap-4 rounded-2xl border border-slate-200 p-5 transition hover:-translate-y-0.5 hover:border-transparent hover:shadow-lg"
-            >
-              <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-bold text-white" style={{ background: c.color }}>
-                {c.stageIndex + 1}
-              </span>
-              <span>
-                <span className="flex items-center gap-1 font-semibold text-slate-900">
-                  {c.label}
-                  <ArrowRight className="h-4 w-4 opacity-0 transition group-hover:translate-x-0.5 group-hover:opacity-100" style={{ color: c.color }} />
-                </span>
-                <span className="mt-1 block text-sm text-slate-600">{PILLARS[c.key].text}</span>
-              </span>
-            </Link>
-          ))}
-        </div>
-      </section>
-
-      {/* ── how it works ── */}
-      <section className="bg-slate-50">
-        <div className="mx-auto max-w-6xl px-6 py-16">
-          <h2 className="mb-8 text-2xl font-bold text-slate-900 md:text-3xl">How it works</h2>
-          <ol className="grid gap-6 md:grid-cols-3">
-            {STEPS.map((s, i) => (
-              <li key={s.title} className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
-                <div className="mb-4 flex items-center gap-3">
-                  <span className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-100 text-sky-700"><s.icon className="h-4 w-4" /></span>
-                  <span className="text-xs font-bold uppercase tracking-wide text-slate-400">Step {i + 1}</span>
-                </div>
-                <p className="font-semibold text-slate-900">{s.title}</p>
-                <p className="mt-1 text-sm text-slate-600">{s.text}</p>
-              </li>
-            ))}
-          </ol>
         </div>
       </section>
 

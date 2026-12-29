@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Database, Lock, User, Eye, EyeOff, CheckCircle, ArrowLeft, Activity } from 'lucide-react';
+import { notify } from '@/app/shared/notifications/notify';
 
 export default function DataAccessPage() {
     const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -24,8 +25,11 @@ export default function DataAccessPage() {
             if (loginData.email === 'admin@gmail.com' && loginData.password === 'admin@gmail.com') {
                 setIsAuthenticated(true);
                 setError('');
+                notify.success('Signed in successfully.', { title: 'Login successful' });
             } else {
-                setError('Invalid credentials. Please use admin@gmail.com for both email and password.');
+                const msg = 'Invalid credentials. Please use admin@gmail.com for both email and password.';
+                setError(msg);
+                notify.error(msg, { title: 'Login failed' });
             }
             setIsLoading(false);
         }, 800);

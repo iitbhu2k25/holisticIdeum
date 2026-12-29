@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Download, ExternalLink, FileText, X } from "lucide-react";
 import { Dataset, datasetService, formatBytes } from "../../shared/services/datasetService";
+import { notify } from "../../shared/notifications/notify";
 
 /** Opens an uploaded document over the map: PDF viewer, image, text, or a download card. */
 export default function DocumentViewer({ dataset, onClose }: { dataset: Dataset; onClose: () => void }) {
@@ -20,7 +21,11 @@ export default function DocumentViewer({ dataset, onClose }: { dataset: Dataset;
       .catch((e) => setError(e.message));
   }, [dataset.id, dataset.preview, url]);
 
-  const download = () => datasetService.download(dataset).catch((e) => alert(e.message));
+  const download = () =>
+    datasetService
+      .download(dataset)
+      .then(() => notify.success(`Downloading "${dataset.title}".`, { title: "Download started" }))
+      .catch((e) => notify.error(e instanceof Error ? e.message : "Download failed", { title: "Download failed" }));
 
   return (
     <div className="fixed inset-0 z-[3100] flex items-center justify-center bg-slate-950/50 p-4" onClick={onClose}>

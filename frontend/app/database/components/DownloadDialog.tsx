@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Download, FileSpreadsheet, Globe, Layers, Loader2, Scissors, X } from "lucide-react";
 import { ClipArea, datasetService, formatBytes } from "../../shared/services/datasetService";
+import { notify } from "../../shared/notifications/notify";
 import { KIND_LABEL, type DbItem } from "../items";
 
 type FormatMeta = {
@@ -105,9 +106,12 @@ export default function DownloadDialog({
           await datasetService.geoserverDownload(item.layer, selectedFormat);
         }
       }
+      notify.success(`Downloading "${item.title}".`, { title: "Download started" });
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Download failed");
+      const msg = e instanceof Error ? e.message : "Download failed";
+      setError(msg);
+      notify.error(msg, { title: "Download failed" });
     } finally {
       setBusy(false);
     }

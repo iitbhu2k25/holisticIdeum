@@ -20,6 +20,7 @@ VECTOR_FORMATS = {
     "gpkg": ("GeoPackage", ".gpkg", "application/geopackage+sqlite3"),
     "shp": ("Shapefile (zip)", ".zip", "application/zip"),
     "kml": ("KML", ".kml", "application/vnd.google-earth.kml+xml"),
+    "parquet": ("GeoParquet", ".parquet", "application/vnd.apache.parquet"),
     "csv": ("CSV (WKT geometry)", ".csv", "text/csv"),
     "xlsx": ("Excel", ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
 }
@@ -30,6 +31,7 @@ TABLE_FORMATS = {
     "csv": ("CSV", ".csv", "text/csv"),
     "xlsx": ("Excel", ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
     "json": ("JSON", ".json", "application/json"),
+    "parquet": ("Parquet", ".parquet", "application/vnd.apache.parquet"),
 }
 EXCEL_MAX_ROWS = 1_048_575
 
@@ -77,6 +79,11 @@ def write_vector(gdf: gpd.GeoDataFrame, fmt: str, title: str) -> tuple[Path, str
             gdf.to_file(out, layer="data", driver="GPKG", engine="pyogrio")
         elif fmt == "kml":
             gdf.to_crs("EPSG:4326").to_file(out, driver="KML", engine="pyogrio")
+        elif fmt == "parquet":
+            try:
+                gdf.to_crs("EPSG:4326").to_parquet(out)
+            except ImportError as exc:
+                raise JsonError(501, detail=f"GeoParquet export requires pyarrow: {exc}")
         elif fmt == "shp":
             shp_dir = tmp / "shp"
             shp_dir.mkdir()
@@ -106,6 +113,11 @@ def _write_table(df: pd.DataFrame, fmt: str, out: Path):
         df.to_excel(out, index=False)
     elif fmt == "json":
         df.to_json(out, orient="records", date_format="iso")
+    elif fmt == "parquet":
+        try:
+            df.to_parquet(out, index=False)
+        except ImportError as exc:
+            raise JsonError(501, detail=f"Parquet export requires pyarrow: {exc}")
 
 
 def write_table(df: pd.DataFrame, fmt: str, title: str) -> tuple[Path, str, str]:

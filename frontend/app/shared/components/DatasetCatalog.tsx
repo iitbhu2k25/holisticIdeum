@@ -6,6 +6,7 @@ import { DATASET_CATEGORIES } from "../config";
 import { ClipResult, Dataset, datasetService, formatBytes } from "../services/datasetService";
 import { categoryColor, RAMP_CSS } from "../map/styles";
 import type { DrawnShape } from "../map/DrawLayer";
+import { subscribeWorkspaceEvents } from "../sync/crossTabSync";
 
 // One request shared by every catalog on the page; refreshed on demand.
 let cache: Promise<Dataset[]> | null = null;
@@ -26,6 +27,11 @@ export function useDatasets() {
       .finally(() => setLoading(false));
   }, []);
   useEffect(() => reload(), [reload]);
+  useEffect(() => {
+    return subscribeWorkspaceEvents((msg) => {
+      if (msg.type === "DATASET_CATALOG_UPDATED") reload(true);
+    });
+  }, [reload]);
   return { datasets, error, loading, reload };
 }
 

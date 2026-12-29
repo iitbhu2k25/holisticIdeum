@@ -7,7 +7,7 @@ export default function LoginPage() {
       portal="user"
       title="Sign in"
       subtitle="Sign in to save your sessions and see your history"
-      defaultNext="/holistic"
+      defaultNext="/homepage"
       note="Normal users can view data, save sessions, and register directly. Data Admins sign in from the footer."
     />
   );

@@ -136,3 +136,6 @@ aiohttp
 aiofiles
 networkx
 email-validator
+pyarrow
+duckdb
+boto3

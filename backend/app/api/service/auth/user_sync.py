@@ -30,17 +30,18 @@ def upsert_user_in_csv(
     role: str | None = None,
     full_name: str | None = None,
     active: bool | None = None,
-    path: Path = USERS_CSV,
+    path: Path | None = None,
 ) -> None:
     """Create or update a user row in media/user/users.csv safely."""
+    target = path or USERS_CSV
     norm_email = email.strip().lower()
     if not norm_email:
         return
     with _CSV_LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         rows: list[dict[str, str]] = []
-        if path.exists():
-            with path.open(newline="", encoding="utf-8-sig") as f:
+        if target.exists():
+            with target.open(newline="", encoding="utf-8-sig") as f:
                 for r in csv.DictReader(f):
                     clean = {k: (r.get(k) or "").strip() for k in CSV_FIELDS}
                     if clean["email"]:
@@ -68,18 +69,19 @@ def upsert_user_in_csv(
             if active is not None:
                 existing["active"] = "yes" if active else "no"
 
-        with path.open("w", newline="", encoding="utf-8") as f:
+        with target.open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
             writer.writeheader()
             writer.writerows(rows)
 
 
-def sync_users_from_csv(db: Session, path: Path = USERS_CSV) -> dict:
-    if not path.exists():
-        return {"file": str(path), "missing": True}
+def sync_users_from_csv(db: Session, path: Path | None = None) -> dict:
+    target = path or USERS_CSV
+    if not target.exists():
+        return {"file": str(target), "missing": True}
 
     created, updated, errors = [], [], []
-    with path.open(newline="", encoding="utf-8-sig") as f:
+    with target.open(newline="", encoding="utf-8-sig") as f:
         for line, row in enumerate(csv.DictReader(f), start=2):
             row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
             email = row.get("email", "").lower()
@@ -114,4 +116,4 @@ def sync_users_from_csv(db: Session, path: Path = USERS_CSV) -> dict:
                 updated.append(email)
 
     db.commit()
-    return {"file": str(path), "created": created, "updated": updated, "errors": errors}
+    return {"file": str(target), "created": created, "updated": updated, "errors": errors}
