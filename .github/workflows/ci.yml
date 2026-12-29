@@ -61,7 +61,7 @@ jobs:
         run: |
           python -m compileall -q app
           flake8 app --select=E9,F63,F7,F82 --show-source --statistics
-          pytest -v tests/
+          python -m pytest -v tests/
 
   frontend:
     runs-on: ubuntu-latest
@@ -78,6 +78,7 @@ jobs:
       - name: Typecheck, unit tests, and production build
         working-directory: frontend
         run: |
+          npx next typegen
           npx tsc --noEmit
           npm test
           npm run build
@@ -92,5 +93,6 @@ jobs:
           NAS_USER: ci
           NAS_PASSWORD: ci
         run: |
+          touch backend/.env frontend/.env.local
           docker compose config -q
           docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod --profile observability config -q
