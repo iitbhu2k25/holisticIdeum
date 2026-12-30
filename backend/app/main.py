@@ -13,6 +13,7 @@ from app.conf.redis.redis_conf import close_redis
 from app.conf.settings import Settings
 from app.database.config.dependency import celery_session
 from app.api.service.datasets.dataset_service import Dataset_service
+from app.api.service.security import SecurityMiddleware, get_allowed_origins, get_cors_origin_regex
 
 
 from app.conf.logging import logger
@@ -60,20 +61,32 @@ app = FastAPI(
 instrumentator = Instrumentator().instrument(app)
 instrumentator.expose(app)
 
+# Security middleware is added BEFORE CORSMiddleware so CORS wraps any 403/413 responses.
+app.add_middleware(SecurityMiddleware)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://172.168.32.60:3000",
-        "https://holistic-ideum.vercel.app",
-        "https://holistic.slcrdss.in",
-        Settings().DOMAIN,
-    ],
-    allow_origin_regex=r"^https://(.*\.slcrdss\.in|.*\.trycloudflare\.com|.*\.vercel\.app)$",
+    allow_origins=get_allowed_origins(),
+    allow_origin_regex=get_cors_origin_regex(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["Content-Disposition", "X-Coverage", "X-Zone-Field", "X-Selected-Zones", "X-Matched-Criteria", "X-Stats"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "Accept",
+        "Origin",
+        "X-Requested-With",
+        "X-Chunk-SHA256",
+    ],
+    expose_headers=[
+        "Content-Disposition",
+        "X-Coverage",
+        "X-Zone-Field",
+        "X-Selected-Zones",
+        "X-Matched-Criteria",
+        "X-Stats",
+        "Retry-After",
+    ],
 )
 
 

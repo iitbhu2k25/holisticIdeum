@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.api.exception.exceptions import JsonError
 from app.api.service.audit_service import Audit_service
-from app.api.service.datasets import catalog, exports, geoserver_publish, object_storage
+from app.api.service.datasets import catalog, exports, geoserver_publish, object_storage, upload_validator
 from app.api.service.datasets.processing import VECTOR_LAYER, process_dataset
 from app.api.service.holistic.geo_utils import DRAWN_PREFIX, MEDIA_DIR, reproject_geometries, resolve_zone_geometries
 from app.conf.settings import Settings
@@ -269,7 +269,7 @@ class Dataset_service:
 
     def upload(db: Session, user: User, files: Sequence[UploadFile] | UploadFile, category: str, criterion: str | None,
                title: str | None, join_field: str | None, uploader_name: str | None = None,
-               description: str | None = None) -> Dataset:
+               description: str | None = None, audit_meta: dict | None = None) -> Dataset:
         nas = Dataset_service.nas_status()
         if not nas["connected"]:
             raise JsonError(503, detail=f"Cannot upload: {nas['message']}")
@@ -298,18 +298,35 @@ class Dataset_service:
         try:
             if len(upload_files) == 1:
                 up = upload_files[0]
-                filename = Path(up.filename or "upload").name
-                ext = Path(filename).suffix.lower()
-                if ext in (SHP_REQUIRED_EXTS | {".sbn", ".sbx"}):
-                    raise JsonError(
-                        400,
-                        detail="Shapefile must be uploaded as a .zip, or upload a single folder containing .cpg, .dbf, .shp, .prj, and .shx together.",
-                    )
+                filename, ext = upload_validator.validate_filename_and_ext(
+                    up.filename or "",
+                    is_shapefile_part=False,
+                    declared_mime=up.content_type,
+                )
                 source_format, kind = FORMATS.get(ext, ((ext.lstrip(".") or "file")[:20], KIND_FILE))
                 tmp = batch_dir / f"single{ext}"
                 digest, size = hashlib.sha256(), 0
+                magic_checked = False
                 with tmp.open("wb") as out:
                     while chunk := up.file.read(CHUNK):
+                        if not magic_checked:
+                            try:
+                                upload_validator.validate_magic_bytes(chunk[:4096], ext, filename)
+                            except JsonError as exc:
+                                Audit_service.record(
+                                    db,
+                                    action="dataset_upload_rejected",
+                                    user=user,
+                                    target_type="dataset",
+                                    status="blocked",
+                                    detail={
+                                        **(audit_meta or {}),
+                                        "filename": filename,
+                                        "reason": exc.content.get("detail"),
+                                    },
+                                )
+                                raise
+                            magic_checked = True
                         size += len(chunk)
                         if size > MAX_UPLOAD_BYTES:
                             raise JsonError(413, detail="File is larger than the 1 GB limit")
@@ -317,31 +334,19 @@ class Dataset_service:
                         out.write(chunk)
                 if size == 0:
                     raise JsonError(400, detail="The file is empty")
-                if ext == ".zip":
-                    try:
-                        with zipfile.ZipFile(tmp) as zf:
-                            exts_in_zip = {Path(n).suffix.lower() for n in zf.namelist() if not n.endswith("/")}
-                    except zipfile.BadZipFile:
-                        raise JsonError(400, detail="Invalid .zip file")
-                    missing_zip = SHP_ZIP_REQUIRED_EXTS - exts_in_zip
-                    if missing_zip:
-                        raise JsonError(
-                            400,
-                            detail=f"Shapefile .zip is missing required file(s): {', '.join(sorted(missing_zip))}",
-                        )
+                upload_validator.validate_complete_file(tmp, ext, filename, require_shapefile_zip=True)
                 file_hash = digest.hexdigest()
                 staged_files = [(tmp, filename)]
                 primary_filename = filename
             else:
                 parsed: list[tuple[UploadFile, str, str, str]] = []
                 for up in upload_files:
-                    fname = Path(up.filename or "file").name
-                    stem, ext = _shp_base_stem(fname)
-                    if ext not in SHP_COMPANION_EXTS:
-                        raise JsonError(
-                            400,
-                            detail="Multiple files can only be uploaded together for a single shapefile (.cpg, .dbf, .shp, .prj, .shx).",
-                        )
+                    fname, ext = upload_validator.validate_filename_and_ext(
+                        up.filename or "",
+                        is_shapefile_part=True,
+                        declared_mime=up.content_type,
+                    )
+                    stem, _ = _shp_base_stem(fname)
                     parsed.append((up, fname, stem, ext))
 
                 present_exts = {ext for _, _, _, ext in parsed}
@@ -363,8 +368,12 @@ class Dataset_service:
                     tmp_part = batch_dir / f"{idx}{ext}"
                     f_digest = hashlib.sha256()
                     f_size = 0
+                    magic_checked = False
                     with tmp_part.open("wb") as out:
                         while chunk := up.file.read(CHUNK):
+                            if not magic_checked:
+                                upload_validator.validate_magic_bytes(chunk[:4096], ext, fname)
+                                magic_checked = True
                             size += len(chunk)
                             f_size += len(chunk)
                             if size > MAX_UPLOAD_BYTES:
@@ -447,7 +456,15 @@ class Dataset_service:
                 user=user,
                 target_type="dataset",
                 target_id=ds.id,
-                detail={"title": ds.title, "category": ds.category, "kind": ds.kind, "size_bytes": ds.size_bytes},
+                detail={
+                    **(audit_meta or {}),
+                    "upload_mode": "single",
+                    "title": ds.title,
+                    "category": ds.category,
+                    "kind": ds.kind,
+                    "size_bytes": ds.size_bytes,
+                    "sha256": file_hash,
+                },
             )
             return ds
         finally:
@@ -515,7 +532,7 @@ class Dataset_service:
         if ds.source_path:
             workdir = Path(ds.source_path).parent
             datasets_root = _datasets_dir()
-            if workdir.exists():
+            if workdir.exists() and upload_validator.is_safe_path_within(datasets_root, workdir) and workdir.resolve() != datasets_root.resolve():
                 try:
                     rel = workdir.relative_to(datasets_root)
                 except ValueError:

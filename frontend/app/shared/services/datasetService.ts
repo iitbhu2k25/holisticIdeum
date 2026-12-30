@@ -1,4 +1,4 @@
-import { apiFetch, apiUpload, errorMessage } from "../auth/authClient";
+import { apiFetch, apiUpload, errorMessage, getAccessToken, refreshSession } from "../auth/authClient";
 import { BACKEND_URL, type DatasetCategory } from "../config";
 
 export type DatasetKind = "raster" | "vector" | "table" | "file";
@@ -110,6 +110,254 @@ export type NasStatus = {
   message: string;
 };
 
+export type UploadProgress = {
+  fraction: number;
+  bytesUploaded: number;
+  totalBytes: number;
+  speedBps: number;
+  etaSeconds?: number;
+  chunkIndex: number;
+  totalChunks: number;
+};
+
+const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB — well under Cloudflare Tunnel's 100 MB cap
+const CHUNK_TIMEOUT_MS = 120_000;
+const CHUNK_MAX_RETRIES = 4;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sendRawChunk(
+  url: string,
+  blob: Blob,
+  onChunkLoaded: (loadedBytes: number) => void,
+  registerXhr: (xhr: XMLHttpRequest | null) => void,
+): Promise<{ status: number; body: any; retryAfterSec?: number }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    registerXhr(xhr);
+    xhr.open("PUT", url);
+    xhr.withCredentials = true;
+    xhr.timeout = CHUNK_TIMEOUT_MS;
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    const token = getAccessToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onChunkLoaded(e.loaded);
+    };
+    xhr.onload = () => {
+      registerXhr(null);
+      let body: any = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        body = { detail: xhr.responseText };
+      }
+      const retryHeader = Number(xhr.getResponseHeader("Retry-After"));
+      resolve({
+        status: xhr.status,
+        body,
+        retryAfterSec: Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : undefined,
+      });
+    };
+    xhr.onerror = () => {
+      registerXhr(null);
+      reject(new Error("Network error while sending chunk"));
+    };
+    xhr.ontimeout = () => {
+      registerXhr(null);
+      reject(new Error("Chunk upload timed out"));
+    };
+    xhr.onabort = () => {
+      registerXhr(null);
+      reject(new DOMException("Upload cancelled", "AbortError"));
+    };
+    xhr.send(blob);
+  });
+}
+
+function uploadDatasetChunked(
+  files: File | File[],
+  meta: { category: string; uploaderName: string; title: string; description?: string; criterion?: string; joinField?: string },
+  onProgress: (p: UploadProgress) => void,
+): { promise: Promise<{ status: number; body: any }>; abort: () => void } {
+  const list = Array.isArray(files) ? files : [files];
+  const totalBytes = list.reduce((sum, f) => sum + f.size, 0);
+  let aborted = false;
+  let activeXhr: XMLHttpRequest | null = null;
+  let activeUploadId: string | null = null;
+
+  const abort = () => {
+    aborted = true;
+    try {
+      activeXhr?.abort();
+    } catch {
+      /* ignore */
+    }
+    if (activeUploadId) {
+      const idToAbort = activeUploadId;
+      activeUploadId = null;
+      apiFetch(`/api/datasets/upload/${idToAbort}`, { method: "DELETE" }).catch(() => {});
+    }
+  };
+
+  const promise = (async (): Promise<{ status: number; body: any }> => {
+    // 1. Validate metadata, NAS, extensions, MIME & quota BEFORE uploading any bytes.
+    const initRes = await apiFetch("/api/datasets/upload/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        category: meta.category,
+        uploader_name: meta.uploaderName,
+        title: meta.title,
+        description: meta.description || null,
+        criterion: meta.criterion || null,
+        join_field: meta.joinField || null,
+        files: list.map((f) => ({
+          filename: f.name,
+          size_bytes: f.size,
+          content_type: f.type || null,
+        })),
+      }),
+    });
+    const initBody = await initRes.json().catch(() => ({}));
+    if (!initRes.ok) {
+      return { status: initRes.status, body: initBody };
+    }
+
+    const uploadId: string = initBody.upload_id;
+    if (aborted) {
+      apiFetch(`/api/datasets/upload/${encodeURIComponent(uploadId)}`, { method: "DELETE" }).catch(() => {});
+      throw new Error("Upload cancelled");
+    }
+    activeUploadId = uploadId;
+    const chunkSize = Math.max(512 * 1024, Math.min(Number(initBody.chunk_size) || DEFAULT_CHUNK_BYTES, 32 * 1024 * 1024));
+    const totalChunks = Math.max(
+      1,
+      list.reduce((sum, f) => sum + Math.max(1, Math.ceil(f.size / chunkSize)), 0),
+    );
+
+    const startedAt = Date.now();
+    let completedBytes = 0;
+    let chunkNumber = 0;
+
+    const report = (inFlightBytes: number) => {
+      const uploaded = Math.min(totalBytes, completedBytes + inFlightBytes);
+      const elapsedSec = Math.max(0.25, (Date.now() - startedAt) / 1000);
+      const speedBps = uploaded / elapsedSec;
+      const remaining = Math.max(0, totalBytes - uploaded);
+      onProgress({
+        fraction: totalBytes > 0 ? uploaded / totalBytes : 1,
+        bytesUploaded: uploaded,
+        totalBytes,
+        speedBps,
+        etaSeconds: speedBps > 0 ? remaining / speedBps : undefined,
+        chunkIndex: Math.min(totalChunks, chunkNumber),
+        totalChunks,
+      });
+    };
+
+    try {
+      // 2. Upload each file in small, retryable octet-stream chunks.
+      for (let fileIdx = 0; fileIdx < list.length; fileIdx++) {
+        const file = list[fileIdx];
+        let offset = 0;
+        if (file.size === 0) {
+          chunkNumber += 1;
+          report(0);
+          continue;
+        }
+        while (offset < file.size) {
+          if (aborted) throw new Error("Upload cancelled");
+          const end = Math.min(file.size, offset + chunkSize);
+          const slice = file.slice(offset, end);
+          chunkNumber += 1;
+          const url = `${BACKEND_URL}/api/datasets/upload/${encodeURIComponent(uploadId)}/chunk?file_index=${fileIdx}&offset=${offset}`;
+
+          let chunkRes: { status: number; body: any; retryAfterSec?: number } | null = null;
+          let refreshedOnce = false;
+          for (let attempt = 1; attempt <= CHUNK_MAX_RETRIES; attempt++) {
+            if (aborted) throw new Error("Upload cancelled");
+            try {
+              const res = await sendRawChunk(
+                url,
+                slice,
+                (loaded) => report(loaded),
+                (x) => {
+                  activeXhr = x;
+                },
+              );
+              if (res.status === 401 && !refreshedOnce) {
+                refreshedOnce = true;
+                if (await refreshSession()) {
+                  attempt -= 1; // don't penalize retry count for a normal token expiry mid-upload
+                  continue;
+                }
+              }
+              if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
+                if (attempt < CHUNK_MAX_RETRIES) {
+                  const delayMs = res.retryAfterSec ? res.retryAfterSec * 1000 : Math.min(12_000, 1000 * 2 ** (attempt - 1));
+                  await sleep(delayMs);
+                  continue;
+                }
+              }
+              chunkRes = res;
+              break;
+            } catch (err) {
+              if (aborted || (err instanceof DOMException && err.name === "AbortError")) {
+                throw new Error("Upload cancelled");
+              }
+              if (attempt >= CHUNK_MAX_RETRIES) {
+                throw err;
+              }
+              await sleep(Math.min(10_000, 1000 * 2 ** (attempt - 1)));
+            }
+          }
+
+          if (!chunkRes) throw new Error("Failed to upload chunk");
+          if (chunkRes.status === 409 && typeof chunkRes.body?.received_bytes === "number") {
+            const serverOffset = Math.max(0, Math.min(file.size, chunkRes.body.received_bytes));
+            const fileStart = list.slice(0, fileIdx).reduce((s, f) => s + f.size, 0);
+            completedBytes = fileStart + serverOffset;
+            offset = serverOffset;
+            report(0);
+            continue;
+          }
+          if (chunkRes.status >= 400) {
+            if (chunkRes.status !== 409) {
+              apiFetch(`/api/datasets/upload/${encodeURIComponent(uploadId)}`, { method: "DELETE" }).catch(() => {});
+              activeUploadId = null;
+            }
+            return { status: chunkRes.status, body: chunkRes.body };
+          }
+          completedBytes += end - offset;
+          offset = end;
+          report(0);
+        }
+      }
+
+      if (aborted) throw new Error("Upload cancelled");
+
+      // 3. Finalize: server checks integrity, magic bytes, ZIP safety, SHA-256 duplicates, moves to NAS & dispatches worker.
+      const completeRes = await apiFetch(`/api/datasets/upload/${encodeURIComponent(uploadId)}/complete`, {
+        method: "POST",
+      });
+      activeUploadId = null;
+      const completeBody = await completeRes.json().catch(() => ({}));
+      return { status: completeRes.status, body: completeBody };
+    } catch (err) {
+      if (activeUploadId) {
+        apiFetch(`/api/datasets/upload/${encodeURIComponent(activeUploadId)}`, { method: "DELETE" }).catch(() => {});
+        activeUploadId = null;
+      }
+      throw err;
+    }
+  })();
+
+  return { promise, abort };
+}
+
 export const datasetService = {
   nasStatus: async (): Promise<NasStatus> =>
     json(await apiFetch(`/api/datasets/nas-status`), "Could not check NAS status"),
@@ -120,6 +368,9 @@ export const datasetService = {
   },
 
   get: async (id: number): Promise<Dataset> => json(await apiFetch(`/api/datasets/${id}`), "Could not load dataset"),
+
+  /** Chunked, resumable upload with per-chunk retry, mid-upload token refresh, speed & ETA reporting. */
+  uploadChunked: uploadDatasetChunked,
 
   upload: (
     files: File | File[],

@@ -271,6 +271,10 @@ export function logout(redirect = true) {
 
 let refreshing: Promise<boolean> | null = null;
 
+export async function refreshSession(): Promise<boolean> {
+  return refresh();
+}
+
 async function refresh(): Promise<boolean> {
   refreshing ??= (async () => {
     try {
@@ -327,6 +331,7 @@ export function apiUpload(
     new Promise<{ status: number; body: any }>((resolve, reject) => {
       xhr.open("POST", `${BACKEND_URL}${path}`);
       xhr.withCredentials = true;
+      xhr.timeout = 120_000;
       const token = getAccessToken();
       if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
@@ -336,6 +341,7 @@ export function apiUpload(
         resolve({ status: xhr.status, body });
       };
       xhr.onerror = () => reject(new Error("Network error during upload"));
+      xhr.ontimeout = () => reject(new Error("Upload timed out"));
       xhr.onabort = () => reject(new Error("Upload cancelled"));
       xhr.send(form);
     });

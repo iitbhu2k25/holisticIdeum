@@ -68,6 +68,20 @@ class Settings(BaseSettings):
     OBJECT_STORAGE_SECURE: bool = False
     TITILER_URL: str = ""
     MARTIN_URL: str = ""
+    # Upload & chunked transfer settings (keeps each HTTP body well under Cloudflare's 100 MB limit)
+    MAX_UPLOAD_BYTES: int = 1024 ** 3  # 1 GB
+    UPLOAD_CHUNK_BYTES: int = 8 * 1024 * 1024  # 8 MB per chunk
+    MAX_SINGLE_UPLOAD_BYTES: int = 95 * 1024 * 1024  # 95 MB hard cap for legacy single-POST upload
+    UPLOAD_SESSION_TTL_SECONDS: int = 6 * 3600  # 6 hours
+    # Security, CORS, rate limiting & heavy-request protection
+    CORS_ALLOWED_ORIGINS: str = ""  # comma-separated extra origins
+    CORS_ALLOW_DEV_WILDCARDS: bool = True  # auto-ignored in production unless explicit
+    ADMIN_ALLOWED_IPS: str = ""  # optional comma-separated IPs/CIDRs allowed for upload/admin writes
+    ADMIN_ALLOWED_COUNTRIES: str = ""  # optional comma-separated ISO-2 country codes (CF-IPCountry)
+    RATE_LIMIT_ENABLED: bool = True
+    MAX_CONCURRENT_UPLOADS_PER_USER: int = 2
+    MAX_CONCURRENT_UPLOADS_GLOBAL: int = 6
+    MAX_CONCURRENT_HEAVY_REQUESTS: int = 4
     DATABSE_URL:AnyHttpUrl = Field(get_db_url(
         drivername="postgresql+psycopg2",
         username=config("POSTGRES_USER"),

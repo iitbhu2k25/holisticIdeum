@@ -67,6 +67,7 @@ import {
 import {
   buildUploadQueueItems,
   canDeleteDataset,
+  UPLOAD_ACCEPT_ATTR,
   type QueueItem,
 } from "./shapefileQueue";
 import {
@@ -489,6 +490,7 @@ export default function DatasetAdminPage() {
   const [dictionaryOpen, setDictionaryOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  const activeUploadAbort = useRef<(() => void) | null>(null);
 
   // Repository table state
   const [datasets, setDatasets] = useState<Dataset[]>([]);
@@ -644,13 +646,37 @@ export default function DatasetAdminPage() {
   const patch = (key: string, change: Partial<QueueItem>) =>
     setQueue((prev) => prev.map((q) => (q.key === key ? { ...q, ...change } : q)));
 
+  const formatEta = (sec?: number) => {
+    if (sec == null || !Number.isFinite(sec) || sec <= 0) return "";
+    if (sec < 60) return `${Math.ceil(sec)}s left`;
+    const m = Math.floor(sec / 60);
+    const s = Math.ceil(sec % 60);
+    return `${m}m ${s}s left`;
+  };
+
+  const cancelActiveUpload = () => {
+    if (activeUploadAbort.current) {
+      activeUploadAbort.current();
+      activeUploadAbort.current = null;
+    }
+  };
+
   const startUpload = async () => {
     const chosenCriterion = criterion === OTHER ? otherCriterion.trim() : criterion;
     const waiting = queue.filter((q) => q.state === "waiting");
+    let allSucceeded = waiting.length > 0;
     for (const item of waiting) {
-      patch(item.key, { state: "uploading", progress: 0 });
+      patch(item.key, {
+        state: "uploading",
+        progress: 0,
+        bytesUploaded: 0,
+        speedBps: undefined,
+        etaSeconds: undefined,
+        chunkLabel: undefined,
+        message: undefined,
+      });
       try {
-        const { promise } = datasetService.upload(
+        const { promise, abort } = datasetService.uploadChunked(
           item.files,
           {
             category,
@@ -660,28 +686,57 @@ export default function DatasetAdminPage() {
             criterion: chosenCriterion || undefined,
             joinField: joinField.trim() || undefined,
           },
-          (p) => patch(item.key, { progress: p }),
+          (p) =>
+            patch(item.key, {
+              progress: p.fraction,
+              bytesUploaded: p.bytesUploaded,
+              speedBps: p.speedBps,
+              etaSeconds: p.etaSeconds,
+              chunkLabel: p.totalChunks > 1 ? `chunk ${p.chunkIndex}/${p.totalChunks}` : undefined,
+            }),
         );
+        activeUploadAbort.current = abort;
         const { status: resStatus, body } = await promise;
+        activeUploadAbort.current = null;
         if (resStatus === 409) {
+          allSucceeded = false;
           patch(item.key, { state: "duplicate", message: body?.detail });
           notify.warning(body?.detail || `${item.name} already exists.`, { title: "Duplicate file" });
         } else if (resStatus >= 400) {
+          allSucceeded = false;
           const msg = body?.detail || `Upload failed (${resStatus})`;
           patch(item.key, { state: "error", message: msg });
           notify.error(msg, { title: "Upload failed" });
         } else {
-          patch(item.key, { state: "done", progress: 1, message: "Uploaded — processing on the server" });
+          patch(item.key, {
+            state: "done",
+            progress: 1,
+            bytesUploaded: item.size,
+            speedBps: undefined,
+            etaSeconds: undefined,
+            chunkLabel: undefined,
+            message: "Uploaded & validated — processing on the server",
+          });
           notify.success(`${item.name} uploaded — processing on the server.`, { title: "Upload complete" });
         }
       } catch (err) {
+        allSucceeded = false;
+        activeUploadAbort.current = null;
         const msg = err instanceof Error ? err.message : "Upload failed";
-        patch(item.key, { state: "error", message: msg });
+        patch(item.key, {
+          state: "error",
+          speedBps: undefined,
+          etaSeconds: undefined,
+          chunkLabel: undefined,
+          message: msg,
+        });
         notify.error(msg, { title: "Upload failed" });
       }
     }
-    setTitle("");
-    setDescription("");
+    if (allSucceeded) {
+      setTitle("");
+      setDescription("");
+    }
     await refresh();
     broadcastWorkspaceEvent({ type: "DATASET_CATALOG_UPDATED" });
   };
@@ -1855,6 +1910,7 @@ export default function DatasetAdminPage() {
                     ref={fileInput}
                     type="file"
                     multiple
+                    accept={UPLOAD_ACCEPT_ATTR}
                     className="hidden"
                     onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }}
                   />
@@ -1914,7 +1970,10 @@ export default function DatasetAdminPage() {
                                   {formatBytes(q.size)}
                                   {q.kindNote ? ` · ${q.kindNote}` : ""}
                                   {q.state === "uploading"
-                                    ? ` · Uploading ${Math.round(q.progress * 100)}%`
+                                    ? ` · Uploading ${Math.round(q.progress * 100)}%` +
+                                      (q.chunkLabel ? ` (${q.chunkLabel})` : "") +
+                                      (q.speedBps && q.speedBps > 0 ? ` · ${formatBytes(q.speedBps)}/s` : "") +
+                                      (q.etaSeconds && q.etaSeconds > 0 ? ` · ${formatEta(q.etaSeconds)}` : "")
                                     : q.state === "waiting"
                                       ? " · Ready to upload"
                                       : ""}
@@ -1993,8 +2052,17 @@ export default function DatasetAdminPage() {
                     className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-slate-900 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
                   >
                     {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <CloudUpload className="h-4 w-4" />}
-                    {uploading ? "Uploading…" : waitingCount > 1 ? `Upload ${waitingCount} items` : "Upload Dataset"}
+                    {uploading ? "Uploading in chunks…" : waitingCount > 1 ? `Upload ${waitingCount} items` : "Upload Dataset"}
                   </button>
+                  {uploading ? (
+                    <button
+                      type="button"
+                      onClick={cancelActiveUpload}
+                      className="rounded-lg border border-red-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-50"
+                    >
+                      Cancel
+                    </button>
+                  ) : null}
                   {queue.length && !uploading ? (
                     <button
                       type="button"
