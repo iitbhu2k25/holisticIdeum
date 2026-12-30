@@ -1,9 +1,10 @@
 # Production override:
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile prod up -d --build
 services:
-  frontend:
-    ports:
-      - "3000:3000"
+  # Frontend is hosted on Vercel (https://holistic.slcrdss.in). Uncomment if re-enabling frontend in docker-compose.yml.
+  # frontend:
+  #   ports:
+  #     - "3000:3000"
 
   backend:
     environment:

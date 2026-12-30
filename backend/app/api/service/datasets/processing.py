@@ -211,9 +211,13 @@ def process_csv(ds: Dataset, workdir: Path) -> None:
         _write_vector(ds, _clean(gdf), workdir, info)
         return
 
-    # No coordinates: attach rows to Area zones by name.
-    area = fetch_area_geojson().get("features", []) or []
-    zone_field = _guess_zone_field(area)
+    # No coordinates: attach rows to Area zones by name (if GeoServer Area layer is available).
+    try:
+        area = fetch_area_geojson().get("features", []) or []
+    except Exception as exc:
+        logger.warning("Area layer unavailable for CSV zone join on dataset %s (%s); storing as plain table", ds.id, exc)
+        area = []
+    zone_field = _guess_zone_field(area) if area else None
     zones = {}
     for ft in area:
         name = normalize_zone_value((ft.get("properties") or {}).get(zone_field, ""))

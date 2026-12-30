@@ -1,19 +1,20 @@
 services:
-  frontend:
-    profiles: ["prod", "frontend"]
-    build:
-      context: ./frontend/
-      dockerfile: dockerfile.frontend
-    image: frontend:latest
-    ports:
-      - "${FRONTEND_PORT:-3002}:3000"
-    env_file:
-      - ./frontend/.env.local
-    environment:
-      BACKEND_INTERNAL_URL: http://backend:8000
-    restart: always
-    depends_on:
-      - backend
+  # Frontend is hosted on Vercel (https://holistic.slcrdss.in). Uncomment only if running locally in Docker.
+  # frontend:
+  #   profiles: ["prod", "frontend"]
+  #   build:
+  #     context: ./frontend/
+  #     dockerfile: dockerfile.frontend
+  #   image: frontend:latest
+  #   ports:
+  #     - "${FRONTEND_PORT:-3002}:3000"
+  #   env_file:
+  #     - ./frontend/.env.local
+  #   environment:
+  #     BACKEND_INTERNAL_URL: http://backend:8000
+  #   restart: always
+  #   depends_on:
+  #     - backend
 
   backend:
     build:

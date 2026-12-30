@@ -30,4 +30,10 @@ docker compose -f "$SCRIPT_DIR/docker-compose.yml" exec -T backend bash -c "
     python push_to_geoserver.py
 "
 
+echo "=== Syncing existing datasets from NAS into database & GeoServer ==="
+docker compose -f "$SCRIPT_DIR/docker-compose.yml" exec -T backend bash -c "
+    cd script &&
+    python sync_nas_datasets.py --skip-if-nas-disconnected
+"
+
 echo "All tasks completed successfully."
