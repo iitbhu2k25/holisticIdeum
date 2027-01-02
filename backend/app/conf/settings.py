@@ -82,6 +82,15 @@ class Settings(BaseSettings):
     MAX_CONCURRENT_UPLOADS_PER_USER: int = 2
     MAX_CONCURRENT_UPLOADS_GLOBAL: int = 6
     MAX_CONCURRENT_HEAVY_REQUESTS: int = 4
+    # Optional remote GPU server (env-only config; prefer SSH key over password)
+    GPU_ENABLED: bool = False
+    GPU_SSH_ALIAS: str = "holisticgpu"
+    GPU_SSH_HOST: str = "holisticgpu.slcrdss.xyz"
+    GPU_SSH_USER: str = "hp"
+    GPU_SSH_PORT: int = 22
+    GPU_SSH_KEY_PATH: str = ""
+    GPU_SSH_PASSWORD: str = ""
+    GPU_MONITOR_CMD: str = "nvidia-smi"
     DATABSE_URL:AnyHttpUrl = Field(get_db_url(
         drivername="postgresql+psycopg2",
         username=config("POSTGRES_USER"),
